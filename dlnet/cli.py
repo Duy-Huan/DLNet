@@ -850,7 +850,8 @@ def _design_args(d, plugins) -> None:
         p.add_arguments(d)
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Every command and option of the CLI (also read by `dlnet ui`, dlnet/cli_schema.py)."""
     from . import gan_run, plugins, unfold_run
 
     ap = argparse.ArgumentParser(prog="dlnet")
@@ -925,7 +926,13 @@ def main(argv=None) -> int:
         "latex", help="write results.tex (booktabs table of Top-K, reference, papers) for a run"
     )
     lx.add_argument("out", help="DLNet output folder (holds leaderboard.json)")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    from . import gan_run, unfold_run, ui_server
+
+    args = build_parser().parse_args(argv)
     if args.cmd == "paper":
         return _paper(args)
     if args.cmd == "plan":

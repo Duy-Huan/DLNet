@@ -21,6 +21,23 @@ def test_containerfile_pins_the_torch_of_requirements():
     assert "DLNET_UI_BIND=0.0.0.0" in cf and 'ENTRYPOINT ["dlnet"]' in cf
 
 
+def test_image_runs_the_dashboard_and_mcp_server_by_default():
+    """`podman run dlnet` = the dashboard, which starts the MCP server inside the container; the state
+    (token, settings) lives in the volume, so a restarted container keeps its clients working."""
+    cf = (ROOT / "Containerfile").read_text()
+    assert 'CMD ["ui", "--workspace", "/workspace", "--no-browser"]' in cf
+    assert "DLNET_CONTAINER=1" in cf and "DLNET_UI_STATE=/workspace/" in cf
+    assert "EXPOSE 8766 8765" in cf
+
+
+def test_compose_and_quadlet_publish_both_ports_on_loopback_only():
+    for f in ("compose.yaml", "packaging/container/dlnet.container"):
+        text = (ROOT / f).read_text()
+        assert "127.0.0.1:8766:8766" in text and "127.0.0.1:8765:8765" in text, f
+        assert "/workspace" in text and "ghcr.io/duy-huan/dlnet" in text, f
+    assert (ROOT / "packaging/container/dlnet-work.volume").exists()
+
+
 def test_ignore_files_agree_and_keep_the_build_inputs():
     def rules(name):
         return [

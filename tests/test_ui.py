@@ -22,7 +22,12 @@ DYNAMIC = (
     "theme.",
     "tool.",
     "verdict.",
-    "ai.client.",
+    "origin.",
+    "client.state.",
+    "client.help.",
+    "jobs.filter.",
+    "cmd.where.",
+    "models.sort.",
     "plan.status.",
     "plan.warn.",
 )

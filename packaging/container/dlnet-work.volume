@@ -1,0 +1,2 @@
+# The volume that holds the workspace (data/, runs/, jobs/); `podman volume export dlnet-work` backs it up.
+[Volume]

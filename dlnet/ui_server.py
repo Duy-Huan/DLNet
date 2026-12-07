@@ -1,12 +1,17 @@
-"""`dlnet ui`: the optional web interface, on this machine only. The CLI stays the main tool.
+"""`dlnet ui`: the DLNet dashboard, on this machine only. Everything the CLI does, with buttons.
 
     dlnet ui                                   # opens http://127.0.0.1:8766 in the browser
     dlnet ui --workspace ~/research/hsi-paper --port 8766 --no-browser
 
-Six screens (doc/ui.md): workspace, runs, files, new run (with `dlnet plan`), run detail (Top-K,
-paper rows with significance, LaTeX) and AI / MCP (start `dlnet serve`, client set-up, test).
-Everything the UI does goes through the same tools as the MCP server (mcp_tools.Service), so a run
-started here is an ordinary `dlnet design` job and a run started in a terminal shows up here.
+Screens (doc/ui.md): overview, runs and run detail, models (every designed network), jobs and
+their live logs, data (files, upload, import from any folder of this computer), new run (with
+`dlnet plan`), commands (every CLI command as a form, drawn from the CLI's own parser:
+dlnet/cli_schema.py), AI / MCP (the `dlnet serve` process, its settings and token kept between
+starts, the connected clients and their tool calls, one-click registration with Claude Code,
+Codex and Antigravity: dlnet/mcp_clients.py) and system (device, zoo, self-check).
+Everything goes through the same tools as the MCP server (mcp_tools.Service) or through the CLI
+itself, so a run started here is an ordinary `dlnet design` job and a run started in a terminal
+or by an AI client shows up here.
 
 Security: it listens on 127.0.0.1 only. The page carries a random token made at start; every API
 call must send it (a page of another site cannot read it), and the Host header must be this
@@ -18,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import mimetypes
 import os
 import secrets
@@ -26,16 +32,40 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, mcp_tools, service
+import shutil
+
+from . import __version__, cli_schema, mcp_clients, mcp_tools, service
 
 STATIC = Path(__file__).resolve().parent / "ui"
 UPLOAD_LIMIT = 8 * 1024**3
+
+
+def in_container() -> bool:
+    """True inside the official container image (Containerfile sets DLNET_CONTAINER=1): the MCP
+    server then listens on all interfaces of the container, which the host publishes on
+    127.0.0.1, and the AI clients' own configuration files (on the host) are not DLNet's to edit."""
+    return os.environ.get("DLNET_CONTAINER") == "1"
+
+
+def public_port(port: int) -> int:
+    """The host port the container's MCP `port` is published on (DLNET_MCP_PUBLIC_PORT, else the same)."""
+    with contextlib.suppress(ValueError):
+        return int(os.environ.get("DLNET_MCP_PUBLIC_PORT") or port)
+    return port
+
+
+def ui_public_port(port: int) -> int:
+    """The host port the dashboard is published on, when it differs from the container's (DLNET_UI_PUBLIC_PORT)."""
+    with contextlib.suppress(ValueError):
+        return int(os.environ.get("DLNET_UI_PUBLIC_PORT") or port)
+    return port
 
 
 def state_file() -> Path:
@@ -50,9 +80,56 @@ def load_state() -> dict:
 
 
 def save_state(st: dict) -> None:
+    """Written readable by this user only: it holds the MCP server's token."""
     f = state_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(st, indent=1))
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps(st, indent=1))
+    with contextlib.suppress(OSError):
+        os.chmod(tmp, 0o600)
+    tmp.replace(f)
+
+
+MCP_DEFAULTS = {"port": 8765, "lan": False, "max_jobs": 1, "max_budget": "12h", "allow_fetch": False,
+                "autostart": False}  # fmt: skip
+
+
+def mcp_defaults() -> dict:
+    """In the container the server starts with the dashboard: nobody is at a terminal to start it."""
+    return {**MCP_DEFAULTS, "autostart": True} if in_container() else dict(MCP_DEFAULTS)
+
+
+def mcp_settings() -> dict:
+    """The MCP server's settings and token, kept between starts so registered clients keep working."""
+    st = load_state()
+    cfg = {**mcp_defaults(), **{k: v for k, v in (st.get("mcp") or {}).items() if k in (*MCP_DEFAULTS, "token")}}
+    if os.environ.get("DLNET_TOKEN") and cfg.get("token") != os.environ["DLNET_TOKEN"]:
+        cfg["token"] = os.environ["DLNET_TOKEN"]  # a token given to `podman run -e` wins and is kept
+        st["mcp"] = cfg
+        save_state(st)
+    if not cfg.get("token"):
+        cfg["token"] = secrets.token_urlsafe(24)
+        st["mcp"] = cfg
+        save_state(st)
+    return cfg
+
+
+def save_mcp_settings(body: dict) -> dict:
+    cfg = mcp_settings()
+    for k, d in mcp_defaults().items():
+        if k in body:
+            v = body[k]
+            cfg[k] = bool(v) if isinstance(d, bool) else int(v) if isinstance(d, int) else str(v)
+    if not 1 <= cfg["port"] <= 65535 or not 1 <= cfg["max_jobs"] <= 64:
+        raise service.ServiceError("port 1-65535, jobs at a time 1-64")
+    if body.get("rotate_token"):
+        if os.environ.get("DLNET_TOKEN"):
+            raise service.ServiceError("the token is set by DLNET_TOKEN: change it where the program is started")
+        cfg["token"] = secrets.token_urlsafe(24)
+    st = load_state()
+    st["mcp"] = cfg
+    save_state(st)
+    return cfg
 
 
 def lan_address() -> str | None:
@@ -70,6 +147,7 @@ class McpProcess:
         self.proc: subprocess.Popen | None = None
         self.cfg: dict = {}
         self.log: Path | None = None
+        self.started: float | None = None
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -78,8 +156,46 @@ class McpProcess:
         lan = bool(self.cfg.get("lan"))
         port = self.cfg.get("port", 8765)
         host = (lan_address() or "0.0.0.0") if lan else "127.0.0.1"
-        return {"running": self.running(), "url": f"http://{host}:{port}/mcp", **self.cfg,
+        shown = public_port(port) if in_container() else port  # the port the host reaches it on
+        if in_container():
+            host = "127.0.0.1"  # published on the host's loopback (or its address, with --publish)
+        return {"running": self.running(), "url": f"http://{host}:{shown}/mcp",
+                "local_url": f"http://127.0.0.1:{port}/mcp", "container": in_container(), **self.cfg,
+                "pid": self.proc.pid if self.running() else None, "started": self.started,
                 "exit_code": None if self.proc is None or self.running() else self.proc.returncode}  # fmt: skip
+
+    def activity(self) -> dict | None:
+        """The server's `GET /status`: connected clients, sessions, recent tool calls, jobs."""
+        if not self.running():
+            return None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.cfg['port']}/status",
+                                     headers={"Authorization": f"Bearer {self.cfg['token']}"})  # fmt: skip
+        try:
+            with urllib.request.urlopen(req, timeout=2) as r:
+                return json.loads(r.read())
+        except (OSError, ValueError):
+            return None
+
+    def cancel(self, job_id: str) -> dict:
+        """Cancel a job of the server through its own tool (the job belongs to that process)."""
+        return self.call("dlnet_cancel", {"job_id": job_id})
+
+    def call(self, tool: str, args: dict) -> dict:
+        port, token = self.cfg["port"], self.cfg["token"]
+        url = f"http://127.0.0.1:{port}/mcp"
+        head = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                "Accept": "application/json", "MCP-Protocol-Version": "2025-11-25"}  # fmt: skip
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "dlnet-ui", "version": __version__}}}  # fmt: skip
+        with urllib.request.urlopen(urllib.request.Request(url, json.dumps(init).encode(), head), timeout=10) as r:
+            sid = r.headers.get("Mcp-Session-Id")
+        msg = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args}}
+        req = urllib.request.Request(url, json.dumps(msg).encode(), {**head, "Mcp-Session-Id": sid or ""})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.loads(r.read())["result"]
+        if res.get("isError"):
+            raise service.ServiceError(res["content"][0]["text"])
+        return res["structuredContent"]
 
     @staticmethod
     def _port_free(port: int) -> bool:
@@ -95,16 +211,17 @@ class McpProcess:
             time.sleep(0.25)
         else:
             raise service.ServiceError(f"port {port} is used by another program: pick another port")
-        token = cfg.get("token") or secrets.token_urlsafe(24)
+        token = cfg.get("token") or mcp_settings()["token"]
         lan = bool(cfg.get("lan"))
         self.cfg = {"port": port, "lan": lan, "token": token, "allow_fetch": bool(cfg.get("allow_fetch")),
                     "max_jobs": int(cfg.get("max_jobs") or 1), "max_budget": str(cfg.get("max_budget") or "12h")}  # fmt: skip
+        wide = lan or in_container()  # in the container the published port reaches the server only if it listens on all interfaces
         argv = [*service.python(), "serve", "--workspace", str(workspace), "--port", str(port),
-                "--host", "0.0.0.0" if lan else "127.0.0.1", "--max-jobs", str(self.cfg["max_jobs"]),
+                "--host", "0.0.0.0" if wide else "127.0.0.1", "--max-jobs", str(self.cfg["max_jobs"]),
                 "--max-budget", self.cfg["max_budget"]]  # fmt: skip
         if self.cfg["allow_fetch"]:
             argv.append("--allow-fetch")
-        if lan:  # the advertised address must pass the server's Host check
+        if lan and not in_container():  # the advertised address must pass the server's Host check
             ip = lan_address()
             if ip:
                 argv += ["--allow-host", f"{ip}:{port}"]
@@ -114,6 +231,7 @@ class McpProcess:
         with open(self.log, "ab") as log:
             self.proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          env=env)  # fmt: skip
+        self.started = time.time()
         for _ in range(240):  # until it answers /healthz (or exits)
             if not self.running():
                 break
@@ -259,22 +377,179 @@ class App:
         return res
 
 
-def browse(path: str | None) -> dict:
+    # ------------------------------------------------------------------ dashboard
+
+    def jobs(self) -> list[dict]:
+        """Every job of the workspace: started here, by the MCP server (an AI client) or by another
+        `dlnet serve` on the same folder; `origin` says which."""
+        mcp_pid = self.mcp.proc.pid if self.mcp.running() else None
+        rows = self.svc.jobs.on_disk(200)
+        for r in rows:
+            r["origin"] = "ui" if r["local"] else "mcp" if r["owner"] == mcp_pid else "other"
+        return rows
+
+    def job_log(self, job_id: str, offset: int = 0) -> dict:
+        """The log of a job from byte `offset` (at most 256 KB at a time): the page follows it."""
+        if not JOB_ID.match(job_id or ""):
+            raise service.ServiceError(f"bad job id {job_id!r}")
+        row = next((r for r in self.jobs() if r["job_id"] == job_id), None)
+        if row is None:
+            raise service.ServiceError(f"unknown job {job_id!r}")
+        f = self.ws.root / "jobs" / f"{job_id}.log"
+        size = f.stat().st_size if f.exists() else 0
+        offset = max(0, min(int(offset), size))
+        if size - offset > LOG_CHUNK:  # far behind: jump to the last chunk
+            offset = size - LOG_CHUNK
+        text = ""
+        if size > offset:
+            with open(f, "rb") as fh:
+                fh.seek(offset)
+                text = fh.read(size - offset).decode("utf-8", errors="replace")
+        return {"job": row, "text": text, "offset": offset, "size": size}
+
+    def cancel(self, job_id: str) -> dict:
+        row = next((r for r in self.jobs() if r["job_id"] == job_id), None)
+        if row is None:
+            raise service.ServiceError(f"unknown job {job_id!r}")
+        if row["origin"] == "ui":
+            return self.svc.call("dlnet_cancel", {"job_id": job_id})
+        if row["origin"] == "mcp":
+            return self.mcp.cancel(job_id)
+        raise service.ServiceError(f"job {job_id} belongs to another DLNet process (pid {row['owner']}): stop it there")
+
+    def command(self, name: str, values: dict) -> dict:
+        """Run one CLI command (a form of the Commands page) as a job in the workspace."""
+        line = cli_schema.argv(name, values)
+        out = None
+        if name in ("design", "unfold", "gan") and values.get("out"):
+            with contextlib.suppress(service.ServiceError):
+                out = self.ws.path(str(values["out"]))
+        j = self.svc.jobs.submit("cli" if name not in ("design", "plan") else name,
+                                 [*service.python(), *line], cwd=self.ws.root, out=out,
+                                 title="dlnet " + " ".join(line)[:160])  # fmt: skip
+        return {"job_id": j.id, "argv": ["dlnet", *line]}
+
+    def models(self) -> list[dict]:
+        """Every network a design run proposed (one row per Top-K package), best first per run."""
+        rows = []
+        for d in sorted((self.ws.root / "runs").glob("*/leaderboard.json")):
+            run = d.parent
+            if run.name.startswith("_"):
+                continue
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                b = json.loads(d.read_text())
+                for t in b.get("top_k") or []:
+                    pkg = run / t["name"]
+                    svg = pkg / "architecture.svg"
+                    rows.append({"run": run.name, "rank": t.get("rank"), "name": t["name"],
+                                 "family": t.get("family") or (t.get("config") or {}).get("family"),
+                                 "params": t.get("params"), "flops": t.get("flops"),
+                                 "val": t.get("val_mean"), "val_std": t.get("val_std"), "n_runs": t.get("n_runs"),
+                                 "test": (t.get("test") or {}).get("score"), "task": b.get("task"),
+                                 "metric": b.get("metric"), "package": self.ws.rel(pkg) if pkg.is_dir() else None,
+                                 "diagram": self.ws.rel(svg) if svg.exists() else None,
+                                 "trained": (pkg / "model.pt").exists(), "modified": d.stat().st_mtime})  # fmt: skip
+        return sorted(rows, key=lambda r: (-r["modified"], r["rank"] or 0))
+
+    def import_file(self, src: str, name: str | None, overwrite: bool = False) -> dict:
+        """Copy a file of this computer (picked in the folder browser) into data/ or papers/."""
+        f = Path(src).expanduser().resolve()
+        if not f.is_file():
+            raise service.ServiceError(f"{f} is not a file")
+        name = name or f.name
+        if not service.NAME.match(name):
+            raise service.ServiceError(f"file name {name!r}: letters, digits, . _ - only")
+        dest = self.ws.root / ("papers" if f.suffix.lower() in (".yaml", ".yml") else "data") / name
+        if dest.exists() and not overwrite:
+            raise service.ServiceError(f"{self.ws.rel(dest)} exists")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        shutil.copyfile(f, tmp)
+        tmp.replace(dest)
+        return {"path": self.ws.rel(dest), "bytes": dest.stat().st_size}
+
+    def trash(self, name: str) -> dict:
+        """Move a run to runs/_trash/ (kept, hidden from the lists; delete it there by hand)."""
+        d = self.ws.root / "runs" / name
+        if not service.NAME.match(name) or not d.is_dir():
+            raise service.ServiceError(f"no run {name!r}")
+        if any(r["status"] in ("running", "queued") for r in self.runs() if r["name"] == name):
+            raise service.ServiceError(f"run {name!r} is still running: stop it first")
+        dest = self.ws.root / "runs" / "_trash" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        d.rename(dest)
+        return {"moved_to": self.ws.rel(dest)}
+
+    def clients(self, activity: dict | None = None) -> list[dict]:
+        st = self.mcp.status()
+        cfg = mcp_settings()
+        server = {"running": st["running"], "url": f"http://127.0.0.1:{st.get('port') or cfg['port']}/mcp",
+                  "token": st.get("token") or cfg["token"]}  # fmt: skip
+        return mcp_clients.status(server, (activity or {}).get("clients") or [], time.time(), container=in_container())
+
+    def connect(self, client: str, on: bool) -> dict:
+        if client not in mcp_clients.CLIENTS:
+            raise service.ServiceError(f"unknown client {client!r}")
+        if in_container():
+            raise service.ServiceError("DLNet runs in a container: the client's configuration is on your computer, "
+                                       "use the command shown under Manual setup")
+        if not on:
+            return mcp_clients.disconnect(client)
+        cfg = mcp_settings()
+        port = self.mcp.cfg.get("port") if self.mcp.running() else cfg["port"]
+        token = self.mcp.cfg.get("token") if self.mcp.running() else cfg["token"]
+        return mcp_clients.connect(client, f"http://127.0.0.1:{port}/mcp", token)
+
+    def overview(self) -> dict:
+        runs, jobs = self.runs(), self.jobs()
+        act = self.mcp.activity()
+        best = [r for r in runs if r.get("top1")][:8]
+        return {"workspace": str(self.ws.root), "version": __version__,
+                "counts": {"runs": len(runs), "models": len(self.models()),
+                           "data": sum(1 for f in (self.ws.root / "data").rglob("*") if f.is_file()),
+                           "running": sum(1 for j in jobs if j["status"] == "running"),
+                           "queued": sum(1 for j in jobs if j["status"] == "queued"),
+                           "failed": sum(1 for j in jobs if j["status"] in ("failed", "lost"))},
+                "runs": best, "jobs": jobs[:8], "mcp": self.mcp.status() | {"token": None},
+                "clients": self.clients(act), "calls": (act or {}).get("calls", [])[:8]}  # fmt: skip
+
+
+JOB_ID = re.compile(r"^job-[0-9]{10}-[0-9a-f]{6}$")
+LOG_CHUNK = 256 * 1024
+
+
+def reveal(path: Path) -> None:
+    """Open a folder in the file manager of this computer."""
+    if sys.platform == "win32":  # pragma: no cover - Windows (coverage is measured on Linux)
+        os.startfile(path)  # noqa: S606
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    if not shutil.which(opener):
+        raise service.ServiceError(f"no file manager found ({opener}); the folder is {path}")
+    subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def browse(path: str | None, files: bool = False) -> dict:
     p = Path(path).expanduser() if path else Path.home()
     p = p.resolve()
     if not p.is_dir():
         raise service.ServiceError(f"{p} is not a folder")
-    dirs = []
+    dirs, found = [], []
     with contextlib.suppress(OSError):
         for c in sorted(p.iterdir(), key=lambda c: c.name.lower()):
-            if c.name.startswith(".") or not c.is_dir():
+            if c.name.startswith("."):
                 continue
             with contextlib.suppress(OSError):
-                dirs.append(
-                    {"name": c.name, "workspace": (c / "runs").is_dir() or (c / "data").is_dir()}
-                )
+                if c.is_dir():
+                    dirs.append({"name": c.name, "workspace": (c / "runs").is_dir() or (c / "data").is_dir()})
+                elif files and c.suffix.lower() in IMPORTABLE:
+                    found.append({"name": c.name, "bytes": c.stat().st_size})
     return {"path": str(p), "parent": str(p.parent) if p.parent != p else None, "dirs": dirs[:500],
+            "files": found[:500], "home": str(Path.home()),
             "workspace": (p / "runs").is_dir() or (p / "data").is_dir()}  # fmt: skip
+
+
+IMPORTABLE = (".csv", ".npz", ".npy", ".mat", ".yaml", ".yml", ".json")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -303,19 +578,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _ports(self) -> tuple:
+        """The port the page is reached on: its own, and in a container the one it is published on."""
+        return (self.app.port, ui_public_port(self.app.port))
+
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").lower()
-        return host in (f"127.0.0.1:{self.app.port}", f"localhost:{self.app.port}")
+        return any(host in (f"127.0.0.1:{p}", f"localhost:{p}") for p in self._ports())
 
     def _guard(self) -> bool:
         if not self._host_ok():
             self._send(403, {"error": "this interface only answers on 127.0.0.1 / localhost"})
             return False
         origin = self.headers.get("Origin")
-        if origin and origin.lower() not in (
-            f"http://127.0.0.1:{self.app.port}",
-            f"http://localhost:{self.app.port}",
-        ):
+        if origin and not any(origin.lower() in (f"http://127.0.0.1:{p}", f"http://localhost:{p}") for p in self._ports()):
             self._send(403, {"error": "cross-origin request refused"})
             return False
         if not secrets.compare_digest(self.headers.get("X-DLNet-Token", ""), self.app.token):
@@ -440,7 +716,34 @@ class Handler(BaseHTTPRequestHandler):
                                         "recent": [p for p in st.get("recent", []) if Path(p).is_dir()],
                                         "mcp": app.mcp.status()})  # fmt: skip
             if path == "/api/browse":
-                return self._send(200, browse(q.get("path")))
+                return self._send(200, browse(q.get("path"), bool(q.get("files"))))
+            if path == "/api/overview":
+                return self._send(200, app.overview())
+            if path == "/api/jobs":
+                return self._send(200, {"jobs": app.jobs()})
+            if path == "/api/job/log":
+                return self._send(200, app.job_log(q.get("id", ""), int(q.get("offset") or 0)))
+            if path == "/api/job/cancel" and method == "POST":
+                return self._send(200, app.cancel(str(body["id"])))
+            if path == "/api/models":
+                return self._send(200, {"models": app.models()})
+            if path == "/api/commands":
+                return self._send(200, {"commands": cli_schema.commands()})
+            if path == "/api/command" and method == "POST":
+                return self._send(200, app.command(str(body["command"]), body.get("values") or {}))
+            if path == "/api/import" and method == "POST":
+                return self._send(200, app.import_file(str(body["src"]), body.get("name"), bool(body.get("overwrite"))))
+            if path == "/api/reveal" and method == "POST":
+                reveal(app.ws.path(str(body.get("path") or "."), must_exist=True))
+                return self._send(200, {"ok": True})
+            if path == "/api/run/trash" and method == "POST":
+                return self._send(200, app.trash(str(body["name"])))
+            if path == "/api/clients":
+                return self._send(200, {"clients": app.clients(app.mcp.activity())})
+            if path == "/api/clients/connect" and method == "POST":
+                return self._send(200, app.connect(str(body["client"]), body.get("on", True) is not False))
+            if path == "/api/mcp/settings" and method == "POST":
+                return self._send(200, {k: v for k, v in save_mcp_settings(body).items() if k != "token"})
             if path == "/api/workspace" and method == "POST":
                 app.open(Path(body["path"]), bool(body.get("create")))
                 return self._send(200, {"workspace": str(app.ws.root)})
@@ -465,9 +768,12 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             if path == "/api/mcp":
-                return self._send(200, {**app.mcp.status(), "log": app.mcp.tail()})
+                act = app.mcp.activity()
+                return self._send(200, {**app.mcp.status(), "log": app.mcp.tail(), "settings": mcp_settings(),
+                                        "activity": act, "clients": app.clients(act)})  # fmt: skip
             if path == "/api/mcp/start" and method == "POST":
-                return self._send(200, app.mcp.start(app.ws.root, body))
+                cfg = save_mcp_settings(body)
+                return self._send(200, app.mcp.start(app.ws.root, cfg))
             if path == "/api/mcp/stop" and method == "POST":
                 app.mcp.stop()
                 return self._send(200, app.mcp.status())
@@ -475,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, app.mcp.test())
         except KeyError as e:
             return self._send(400, {"ok": False, "error": f"unknown or missing: {e}"})
+        except urllib.error.URLError as e:
+            return self._send(502, {"ok": False, "error": f"the MCP server did not answer: {e.reason}"})
         except (service.ServiceError, ValueError, OSError) as e:
             return self._send(400, {"ok": False, "error": str(e)})
         return self._send(404, {"error": f"no endpoint {method} {path}"})
@@ -516,6 +824,13 @@ def run(args) -> int:
               file=sys.stderr)  # fmt: skip
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    cfg = mcp_settings()
+    if cfg.get("autostart"):
+        try:
+            srv.app.mcp.start(srv.app.ws.root, cfg)
+            print(f"[ui] MCP server started on {srv.app.mcp.status()['url']} (autostart)", file=sys.stderr)
+        except (service.ServiceError, OSError) as e:
+            print(f"[ui] MCP autostart failed: {e}", file=sys.stderr)
     print(
         f"[ui] DLNet {__version__} at {url}  (workspace {srv.app.ws.root}; Ctrl+C to stop)",
         file=sys.stderr,

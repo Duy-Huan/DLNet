@@ -11,6 +11,8 @@ Endpoints
     PUT    /files/<path>   upload a file into the workspace (datasets go to data/)
     GET    /files/<path>   download a file of the workspace (a zip, model.py, predictions)
     GET    /healthz        {"status": "ok", "version": ...}; no authentication
+    GET    /status         connected clients, open sessions, recent tool calls, jobs (token required;
+                           read by the `dlnet ui` dashboard)
 
 What the transport section of the specification (2025-11-25, also valid for 2025-06-18 and
 2025-03-26) asks of a server, and where it is done here:
@@ -50,6 +52,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -77,14 +80,21 @@ class Sessions:
         self.lock = threading.Lock()
         self.items: dict[str, dict] = {}
 
-    def new(self, version: str) -> str:
+    def new(self, version: str, client: str = "unknown") -> str:
         sid = secrets.token_urlsafe(32)
         now = time.time()
         with self.lock:
             for k in [k for k, v in self.items.items() if now - v["seen"] > SESSION_IDLE]:
                 del self.items[k]
-            self.items[sid] = {"version": version, "created": now, "seen": now}
+            self.items[sid] = {"version": version, "created": now, "seen": now, "client": client}
         return sid
+
+    def live(self) -> list[dict]:
+        """The open sessions, without their ids (an id is a credential of its client)."""
+        now = time.time()
+        with self.lock:
+            return [{k: v[k] for k in ("client", "version", "created", "seen")}
+                    for v in self.items.values() if now - v["seen"] <= SESSION_IDLE]  # fmt: skip
 
     def touch(self, sid: str) -> dict | None:
         with self.lock:
@@ -99,6 +109,48 @@ class Sessions:
     def end(self, sid: str) -> bool:
         with self.lock:
             return self.items.pop(sid, None) is not None
+
+
+class Activity:
+    """Who talks to this server and what they call: `GET /status`, read by the `dlnet ui` dashboard.
+    A client is named by the clientInfo it sent at `initialize` (or in `_meta` of a stateless
+    request), else by its User-Agent. Kept in memory only; nothing of the arguments is stored."""
+
+    def __init__(self, keep: int = 200):
+        self.lock = threading.Lock()
+        self.clients: dict[str, dict] = {}
+        self.calls: deque = deque(maxlen=keep)
+        self.started = time.time()
+
+    @staticmethod
+    def name(info, agent: str | None) -> str:
+        if isinstance(info, dict) and info.get("name"):
+            v = f"/{info['version']}" if info.get("version") else ""
+            return str(info["name"])[:80] + str(v)[:40]
+        return (agent or "unknown").split(" ")[0][:80]
+
+    def seen(self, client: str, protocol: str | None = None) -> None:
+        now = time.time()
+        with self.lock:
+            c = self.clients.setdefault(client, {"client": client, "first": now, "calls": 0, "errors": 0})
+            c["last"] = now
+            if protocol:
+                c["protocol"] = protocol
+
+    def call(self, client: str, tool, seconds: float, ok: bool) -> None:
+        self.seen(client)
+        with self.lock:
+            c = self.clients[client]
+            c["calls"] += 1
+            c["errors"] += 0 if ok else 1
+            self.calls.append({"time": time.time(), "client": client, "tool": str(tool)[:80],
+                               "seconds": round(seconds, 3), "ok": ok})  # fmt: skip
+
+    def snapshot(self, sessions: list[dict]) -> dict:
+        with self.lock:
+            return {"uptime": round(time.time() - self.started, 1), "sessions": sessions,
+                    "clients": sorted(self.clients.values(), key=lambda c: -c["last"]),
+                    "calls": list(self.calls)[::-1]}  # fmt: skip
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -208,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             return "files", urllib.parse.unquote(path[len("/files/") :])
         if path in ("/healthz", "/health"):
             return "health", ""
+        if path == "/status":
+            return "status", ""
         return ("root", "") if path in ("", "/") else ("none", "")
 
     # ------------------------------------------------------------------ verbs
@@ -219,6 +273,14 @@ class Handler(BaseHTTPRequestHandler):
 
             if self._guard(auth=False):
                 self._send(200, {"status": "ok", "name": "dlnet", "version": __version__})
+        elif kind == "status":
+            if self._guard():
+                from . import __version__
+
+                snap = self.server.activity.snapshot(self.server.sessions.live())
+                jobs = self.proto.svc.jobs.listing(50)
+                self._send(200, {"name": "dlnet", "version": __version__, "pid": os.getpid(),
+                                 "workspace": str(self.proto.svc.ws.root), **snap, "jobs": jobs})  # fmt: skip
         elif kind == "root":
             if self._guard(auth=False):
                 self._send(200, {"name": "dlnet", "mcp_endpoint": "/mcp", "transport": "streamable-http",
@@ -302,9 +364,11 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(msg, list):
                     self._fail(400, "initialize must not be part of a batch")
                     return
-                sid = self.server.sessions.new(
-                    self.proto.negotiate((msg.get("params") or {}).get("protocolVersion"))
-                )
+                params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                proto = self.proto.negotiate(params.get("protocolVersion"))
+                client = Activity.name(params.get("clientInfo"), self.headers.get("User-Agent"))
+                sid = self.server.sessions.new(proto, client)
+                self.server.activity.seen(client, proto)
                 headers["Mcp-Session-Id"] = sid
             elif msgs[0].get("method") == "server/discover":
                 sid = None  # the probe of a dual-era client: answered without a session
@@ -314,6 +378,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.server.sessions.touch(sid) is None:
                 self._fail(404, "unknown or expired session: initialize again")
                 return
+        client = self._client(msgs[0], sid, version or declared)
         requests = [m for m in msgs if "method" in m and m.get("id") is not None]
         if not requests:  # notifications and responses only
             for m in msgs:
@@ -329,9 +394,9 @@ class Handler(BaseHTTPRequestHandler):
             and ((one.get("params") or {}).get("_meta") or {}).get("progressToken") is not None
         )
         if streaming:
-            self._stream(one, sid if not modern else object())  # modern: a scope of its own
+            self._stream(one, sid if not modern else object(), client)  # modern: a scope of its own
             return
-        out = [r for r in (self.proto.handle(m, scope=sid) for m in msgs) if r is not None]
+        out = [r for r in (self._handle(m, client, scope=sid) for m in msgs) if r is not None]
         if not out:  # every request was cancelled meanwhile
             self._send(202, headers=headers)
             return
@@ -339,6 +404,28 @@ class Handler(BaseHTTPRequestHandler):
         if modern and out[0].get("error", {}).get("code") == mcp_server.METHOD_NOT_FOUND:
             code = 404  # 2026-07-28: an unimplemented method is 404 with the JSON-RPC error
         self._send(code, out if isinstance(msg, list) else out[0], headers=headers)
+
+    def _client(self, msg: dict, sid, version) -> str:
+        """The name of the client sending `msg` (see Activity), marked as seen now."""
+        s = self.server.sessions.items.get(sid) if sid else None
+        if s is not None:
+            client = s["client"]
+        else:
+            params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            client = Activity.name(meta.get(mcp_server.META + "clientInfo"), self.headers.get("User-Agent"))
+        self.server.activity.seen(client, version)
+        return client
+
+    def _handle(self, msg: dict, client: str, notify=None, scope=None):
+        """proto.handle, with each tools/call recorded in the activity (tool, time, success)."""
+        if msg.get("method") != "tools/call":
+            return self.proto.handle(msg, notify, scope=scope)
+        t0 = time.time()
+        resp = self.proto.handle(msg, notify, scope=scope)
+        ok = resp is not None and "error" not in resp and not resp["result"].get("isError")
+        self.server.activity.call(client, (msg.get("params") or {}).get("name"), time.time() - t0, ok)
+        return resp
 
     def _mismatch(self, msg, version, declared) -> str | None:
         """Why the mirrored headers of a modern request do not match its body (None: they do)."""
@@ -373,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ SSE
 
-    def _stream(self, msg: dict, sid):
+    def _stream(self, msg: dict, sid, client: str = "unknown"):
         """Answer one tools/call as an SSE stream: priming event, progress notifications, keep-alive
         comments, the response; then the stream (and the connection) ends."""
         self.send_response(200)
@@ -414,9 +501,7 @@ class Handler(BaseHTTPRequestHandler):
 
         threading.Thread(target=keepalive, daemon=True).start()
         try:
-            resp = self.proto.handle(
-                msg, lambda m: write(jsonsafe.dumps(m, default=str)), scope=sid
-            )
+            resp = self._handle(msg, client, lambda m: write(jsonsafe.dumps(m, default=str)), scope=sid)
         finally:
             done.set()
         if resp is not None:
@@ -526,6 +611,7 @@ def make_server(svc: mcp_tools.Service, cfg: Config, certfile=None, keyfile=None
         cls = type("Server6", (Server,), {"address_family": socket.AF_INET6})
     httpd = cls((cfg.host, cfg.port), Handler)
     httpd.cfg, httpd.proto, httpd.sessions = cfg, mcp_server.Protocol(svc), Sessions()
+    httpd.activity = Activity()
     scheme = "http"
     if certfile:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
