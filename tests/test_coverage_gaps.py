@@ -355,3 +355,13 @@ def test_tracked_training_writes_metrics_checkpoint_and_resumes(tmp_path, monkey
     assert [r["epoch"] for r in rows][-2:] == [4, 5] and len(tr.history) == 5
     core.report_final(tr)
     assert json.loads((tmp_path / "t" / "metrics.jsonl").read_text().splitlines()[-1])["final"]
+
+
+def test_json_safe_handles_nan_numpy_scalars_and_nesting():
+    from dlnet import core
+
+    got = core._json_safe(
+        {"a": [float("nan"), np.float32(1.5), (np.int64(2), "x")], "b": float("inf")}
+    )
+    assert got == {"a": [None, 1.5, [2, "x"]], "b": None}
+    assert core._json_safe(3) == 3
