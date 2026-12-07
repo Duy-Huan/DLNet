@@ -915,7 +915,7 @@ def run(args) -> int:
               file=sys.stderr)  # fmt: skip
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
-    if (jid := auto_env(srv.app)) is not None:
+    if (jid := auto_env(srv.app)) is not None:  # pragma: no cover - needs a container with a GPU
         print(f"[ui] GPU found: installing the matching PyTorch (job {jid})", file=sys.stderr)
     cfg = mcp_settings()
     if cfg.get("autostart"):

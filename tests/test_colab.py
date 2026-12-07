@@ -626,3 +626,29 @@ def test_interrupt_while_streaming_is_a_stop(fake, tmp_path, monkeypatch):
     monkeypatch.setattr(colab, "popen", lambda *a, **k: Boom())
     assert colab_runner.main(str(d)) == 130
     assert json.loads((fake / "sessions.json").read_text()) == []
+
+
+def test_colab_routes_over_http_and_cli_dispatch(ws, fake, tmp_path, capsys):
+    import threading
+
+    from test_ui import _req
+
+    from dlnet import cli, ui_server
+
+    root, _ = ws
+    srv = ui_server.make_server(str(root), 0, "127.0.0.1")
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_address[1]
+        st, body = _req(port, "GET", "/api/lab/colab", headers={"X-DLNet-Token": srv.app.token})
+        assert st == 200 and body["installed"] is True
+    finally:
+        srv.shutdown()
+        srv.app.svc.close()
+        srv.server_close()
+    w = str(tmp_path / "wsx")
+    assert cli.main(["trials", "list", "--workspace", w]) == 0
+    assert cli.main(["sweep", "list", "--workspace", w]) == 0
+    assert cli.main(["env", "status", "--json"]) == 0
+    capsys.readouterr()
