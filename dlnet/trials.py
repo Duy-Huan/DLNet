@@ -272,8 +272,12 @@ class Trials:
         if t["status"] == "succeeded":
             self._close(d, t)
         if t["status"] == "succeeded" and t.get("promote") and not t.get("promoted"):
-            self.promote(t["id"])
-            t["promoted"] = True
+            try:
+                self.promote(t["id"])
+                t["promoted"] = True
+            except ServiceError as e:  # a train.py that saves no weights: the trial still succeeded
+                t["promote"], t["promote_error"] = False, str(e)
+                self._save(d, t)
         return t
 
     def _close(self, d: Path, t: dict) -> None:

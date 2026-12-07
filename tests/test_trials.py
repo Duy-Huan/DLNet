@@ -448,3 +448,20 @@ def test_a_package_from_before_lr_wd_batch_is_refused_clearly(tr):
             t.start(pkg, "data/t.csv", {"target": "y", "lr": 0.01})
     finally:
         train.write_text(keep)
+
+
+def test_a_train_py_without_weights_does_not_break_promotion(tr):
+    t, pkg = tr
+    g = t.start(pkg, "data/t.csv", {**HP, "epochs": 1}, promote=False)
+    assert _wait(t, g["id"])["status"] == "succeeded"
+    d = t.path(g["id"])
+    (d / "package" / "model.pt").unlink()
+    rec = json.loads((d / "trial.json").read_text())
+    rec.update(status="running", promote=True, promoted=False)
+    (d / "trial.json").write_text(json.dumps(rec))
+    got = t.get(g["id"])  # the job already succeeded: refresh tries to promote, finds no weights
+    assert (
+        got["status"] == "succeeded"
+        and got["promote"] is False
+        and "no weights" in got["promote_error"]
+    )
