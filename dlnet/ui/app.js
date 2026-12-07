@@ -733,7 +733,7 @@ async function viewJobs(main, _rest, params) {
 const LAB_COLORS = ["#1F5FD1", "#B42318", "#1E7F4F", "#A15C00", "#7B3FB5", "#0E7C86"];
 
 /** Training loss / validation score per epoch as inline SVG; `series` = [{rows, color}] drawn over each other. */
-function curvesChart(series, key, label) {
+function curvesChart(series, key, label, xlabel) {
   const NS = "http://www.w3.org/2000/svg";
   const W = 420, H = 190, L = 44, B = 24, T = 18, R = 8;
   const svg = document.createElementNS(NS, "svg");
@@ -759,10 +759,78 @@ function curvesChart(series, key, label) {
   const sy = (y) => T + (H - T - B) - ((y - y0) / (y1 - y0 || 1)) * (H - T - B);
   add("text", { x: L - 4, y: T + 9, "text-anchor": "end", class: "ct" }, Number(y1).toPrecision(3));
   add("text", { x: L - 4, y: H - B, "text-anchor": "end", class: "ct" }, Number(y0).toPrecision(3));
-  add("text", { x: L, y: H - 6, class: "ct" }, t("lab.epoch") + " " + x0);
+  add("text", { x: L, y: H - 6, class: "ct" }, (xlabel || t("lab.epoch")) + " " + x0);
   add("text", { x: W - R, y: H - 6, "text-anchor": "end", class: "ct" }, String(x1));
   for (const s of pts) if (s.p.length) add("path", { d: s.p.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1)).join(" "), fill: "none", stroke: s.color, "stroke-width": 1.8 });
   return svg;
+}
+
+/** The Google Colab card of the Lab page: login, compute units, sessions, thresholds. */
+function colabCard() {
+  const box = h("details", { class: "card", style: "margin-bottom:16px", open: store("colab_open") !== "0" ? "open" : null });
+  box.addEventListener("toggle", () => store("colab_open", box.open ? "1" : "0"));
+  const body = h("div");
+  const codeIn = h("input", { type: "text", class: "mono", placeholder: t("colab.code_ph"), "aria-label": t("colab.code_ph"), style: "min-width:260px" });
+  const st = { data: null };
+  const post = (sub, b) => api("POST", "/api/lab/colab" + sub, b || {});
+  function alertsBox(d) {
+    return d.alerts.map((a) => h("p", { class: a.level === "block" ? "bad" : "warn", style: "margin:6px 0" },
+      t("colab.alert." + a.code, { balance: a.balance !== undefined ? a.balance.toFixed(2) : "", limit: a.limit, hours: a.hours })));
+  }
+  function loginPart(d) {
+    const lg = d.login || {};
+    const parts = [h("p", { class: "hint" }, t("colab.not_logged_in"))];
+    if (lg.state === "url" || lg.state === "checking") {
+      parts.push(h("p", {}, h("a", { href: lg.url, target: "_blank", rel: "noopener" }, t("colab.open_url"))),
+        h("div", { class: "row" }, codeIn, h("button", { type: "button", class: "primary", disabled: lg.state === "checking" ? "disabled" : null,
+          onclick: act(async () => { await post("/login/code", { code: codeIn.value }); codeIn.value = ""; refresh(); }) }, t("colab.submit_code"))),
+        h("p", { class: "hint" }, lg.state === "checking" ? t("colab.checking") : t("colab.paste_hint")));
+    } else {
+      if (lg.state === "failed") parts.push(h("p", { class: "bad" }, lg.error || t("colab.login_failed")));
+      parts.push(h("button", { type: "button", class: "primary", disabled: lg.state === "starting" ? "disabled" : null,
+        onclick: act(async () => { await post("/login"); refresh(); }) }, t("colab.login")));
+    }
+    return parts;
+  }
+  function settingsForm(d) {
+    const v = { ...d.settings };
+    const num = (k, lab, step) => h("label", { class: "field" }, h("span", {}, lab),
+      h("input", { type: "number", min: 0, step: step || "any", value: String(v[k]), style: "width:110px", oninput: (e) => { v[k] = e.target.value; } }));
+    return h("details", {}, h("summary", { class: "hint" }, t("colab.settings")),
+      h("div", { class: "row", style: "margin-top:8px" }, num("warn_units", t("colab.warn_units")), num("warn_hours", t("colab.warn_hours")), num("block_units", t("colab.block_units")), num("max_sessions", t("colab.max_sessions"), 1),
+        h("button", { type: "button", onclick: act(async () => { await post("/settings", v); toast(t("colab.saved")); refresh(); }) }, t("colab.save"))),
+      h("p", { class: "hint" }, t("colab.settings_hint")));
+  }
+  function draw(d) {
+    st.data = d;
+    const kids = [];
+    if (!d.installed) kids.push(h("p", {}, d.platform_ok ? t("colab.not_installed") : t("colab.no_windows")));
+    else if (d.logged_in === false) kids.push(...loginPart(d));
+    else {
+      if (d.logged_in === null) kids.push(h("p", { class: "warn" }, t("colab.unknown") + " " + (d.error || "")), d.raw ? h("pre", { class: "code" }, d.raw) : null);
+      kids.push(...alertsBox(d));
+      kids.push(h("div", { class: "kpis", style: "margin:8px 0" },
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.balance")), h("div", { class: "v" }, d.balance === null ? "—" : d.balance.toFixed(2))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.rate")), h("div", { class: "v" }, d.rate === null ? "—" : d.rate.toFixed(2))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.hours_left")), h("div", { class: "v" }, d.hours_left === null ? "—" : d.hours_left.toFixed(1))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.active")), h("div", { class: "v" }, d.assignments === null ? "—" : d.assignments))));
+      const hist = d.history.map((r, i) => ({ epoch: i + 1, balance: r.balance }));
+      if (hist.length > 1) kids.push(curvesChart([{ rows: hist, color: LAB_COLORS[0] }], "balance", t("colab.history"), t("colab.sample")));
+      kids.push(h("h3", {}, t("colab.sessions")));
+      kids.push(d.sessions.length ? table([{ label: t("colab.s_name") }, { label: t("colab.s_hw") }, { label: t("colab.s_shape") }, { label: t("colab.s_status") }, { label: "" }],
+        d.sessions.map((x) => h("tr", {}, h("td", { class: "mono" }, x.name), h("td", {}, x.hardware), h("td", {}, x.shape), h("td", {}, x.status || ""),
+          h("td", { class: "r" }, x.name !== "?" ? h("button", { type: "button", class: "danger", onclick: act(async () => { await post("/stop", { name: x.name }); refresh(); }) }, t("lab.stop")) : "")))) :
+        h("p", { class: "hint" }, d.sessions_error || t("colab.no_sessions")));
+      if (d.unparsed.length) kids.push(h("p", { class: "warn" }, t("colab.unparsed")), h("pre", { class: "code" }, d.unparsed.join("\n")));
+      kids.push(settingsForm(d), h("div", { class: "row", style: "margin-top:8px" }, h("button", { type: "button", onclick: act(async () => { await post("/logout"); refresh(); }) }, t("colab.logout")),
+        h("button", { type: "button", onclick: () => refresh(true) }, t("colab.refresh"))));
+    }
+    kids.push(h("p", { class: "hint" }, t("colab.privacy")));
+    box.replaceChildren(h("summary", {}, h("strong", {}, t("colab.title")), " ", d.logged_in ? h("span", { class: "status s-succeeded" }, t("colab.ready")) : h("span", { class: "status s-empty" }, t("colab.off"))), body);
+    body.replaceChildren(...kids.filter(Boolean));
+  }
+  async function refresh(fresh) { draw(await api("GET", "/api/lab/colab" + (fresh ? "?refresh=1" : ""))); }
+  return { el: box, refresh, get data() { return st.data; } };
 }
 
 async function viewLab(main, _rest, params) {
@@ -829,7 +897,7 @@ async function viewLab(main, _rest, params) {
       h("div", { class: "cols2", style: "grid-template-columns:repeat(auto-fit,minmax(280px,1fr))" }, curvesChart([{ rows: st.rows, color: LAB_COLORS[1] }], "train_loss", t("lab.loss")), curvesChart([{ rows: st.rows, color: LAB_COLORS[2] }], "val", t("lab.val"))),
       h("h2", {}, t("lab.hparams")),
       table([{ label: "" }, { label: t("lab.hp.used"), r: 1 }, { label: t("lab.hp.searched"), r: 1 }], rowsHp),
-      h("p", { class: "hint" }, t("lab.package") + ": ", h("a", { href: "#/model/" + encodeURIComponent(x.package) }, x.package), " · " + t("lab.data") + ": ", h("span", { class: "mono" }, x.data), " · " + t("lab.backend") + ": " + x.backend + " · " + t("lab.files") + ": " + x.files.join(", ")),
+      h("p", { class: "hint" }, t("lab.package") + ": ", h("a", { href: "#/model/" + encodeURIComponent(x.package) }, x.package), " · " + t("lab.data") + ": ", h("span", { class: "mono" }, x.data), " · " + t("lab.backend") + ": " + (x.host || x.backend) + (x.colab_units !== null && x.colab_units !== undefined ? " · " + t("colab.units_used", { n: x.colab_units }) : "") + " · " + t("lab.files") + ": " + x.files.join(", ")),
       x.job_id ? h("p", {}, h("a", { href: "#/jobs?id=" + encodeURIComponent(x.job_id) }, t("lab.open_job"))) : null,
       st.report ? h("details", { open: true }, h("summary", { class: "hint" }, t("lab.report")), h("pre", { class: "code", style: "white-space:pre-wrap" }, st.report)) : null].filter(Boolean));
   }
@@ -852,7 +920,18 @@ async function viewLab(main, _rest, params) {
     if (!models.length) { toast(t("lab.no_models")); return; }
     const files = (await tool("dlnet_files", { folder: "data", depth: 3, limit: 500 })).entries.filter((e) => e.type === "file" && DATA_EXT.includes(ext(e.path)));
     if (!files.length) { toast(t("files.empty")); return; }
-    const o = { package: models[0].package, data: files[0].path, target: "", epochs: "", seed: "", lr: "", wd: "", batch: "", device: "auto", amp: "auto", promote: false };
+    const cd = cc.data || {};
+    const o = { package: models[0].package, data: files[0].path, target: "", epochs: "", seed: "", lr: "", wd: "", batch: "", device: "auto", amp: "auto", promote: false, backend: "local", gpu: "T4" };
+    const colabReady = cd.installed && cd.logged_in;
+    const colabNote = h("p", { class: "hint", hidden: true }, t("colab.privacy"));
+    const deviceRow = h("div", { class: "row" });
+    const drawBackend = () => {
+      colabNote.hidden = o.backend !== "colab";
+      deviceRow.replaceChildren(o.backend === "colab" ?
+        h("label", { class: "field" }, h("span", {}, t("colab.gpu")), h("select", { onchange: (e) => { o.gpu = e.target.value; } }, [...(cd.gpus || ["T4"]), "cpu"].map((d) => h("option", { value: d, selected: d === o.gpu ? "selected" : null }, d)))) :
+        h("label", { class: "field" }, h("span", {}, t("models.device")), h("select", { onchange: (e) => { o.device = e.target.value; } }, ["auto", "cpu", "cuda", "mps"].map((d) => h("option", { value: d }, d)))),
+        h("label", { class: "field" }, h("span", {}, t("lab.amp")), h("select", { onchange: (e) => { o.amp = e.target.value; } }, ["auto", "off", "bf16", "fp16"].map((d) => h("option", { value: d }, d)))));
+    };
     const targetBox = h("div");
     async function drawTarget() {
       o.target = "";
@@ -871,16 +950,17 @@ async function viewLab(main, _rest, params) {
       targetBox,
       h("div", { class: "row" }, num("epochs", "models.epochs", 1), num("seed", "models.seed", 1), num("batch", "lab.batch", 1)),
       h("div", { class: "row" }, num("lr", "lab.lr"), num("wd", "lab.wd")),
-      h("div", { class: "row" },
-        h("label", { class: "field" }, h("span", {}, t("models.device")), h("select", { onchange: (e) => { o.device = e.target.value; } }, ["auto", "cpu", "cuda", "mps"].map((d) => h("option", { value: d }, d)))),
-        h("label", { class: "field" }, h("span", {}, t("lab.amp")), h("select", { onchange: (e) => { o.amp = e.target.value; } }, ["auto", "off", "bf16", "fp16"].map((d) => h("option", { value: d }, d))))),
+      h("label", { class: "field" }, h("span", {}, t("colab.where")),
+        h("select", { onchange: (e) => { o.backend = e.target.value; drawBackend(); } }, h("option", { value: "local" }, t("colab.local")), h("option", { value: "colab", disabled: colabReady ? null : "disabled" }, t("colab.colab") + (colabReady ? "" : " (" + t("colab.login_first") + ")")))),
+      deviceRow, colabNote,
       h("label", { class: "row", style: "margin:8px 0" }, h("input", { type: "checkbox", onchange: (e) => { o.promote = e.target.checked; } }), t("lab.promote_opt")),
       h("div", { class: "row", style: "margin-top:14px; justify-content:flex-end" },
         h("button", { type: "button", class: "primary", onclick: act(async () => {
           const a = { package: o.package, data: o.data, promote: o.promote };
           for (const k of ["target", "epochs", "seed", "lr", "wd", "batch"]) if (o[k] !== "") a[k] = ["target"].includes(k) ? o[k] : Number(o[k]);
-          if (o.device !== "auto") a.device = o.device;
+          if (o.backend === "local" && o.device !== "auto") a.device = o.device;
           if (o.amp !== "auto") a.amp = o.amp;
+          if (o.backend === "colab") { a.backend = "colab"; a.gpu = o.gpu; }
           const r = await tool("dlnet_train", { ...a, wait: 0 });
           close();
           toast(t("lab.started"));
@@ -890,6 +970,7 @@ async function viewLab(main, _rest, params) {
         }) }, t("lab.start")),
         h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
     drawTarget();
+    drawBackend();
   }
   async function load() {
     st.trials = (await tool("dlnet_trials", { limit: 200 })).trials;
@@ -897,14 +978,22 @@ async function viewLab(main, _rest, params) {
     if (!st.id && st.trials.length) st.id = (st.trials.find((x) => busy(x.status)) || st.trials[0]).id;
     drawList();
   }
-  main.replaceChildren(head(t("lab.title"), t("lab.lead"), h("button", { type: "button", class: "primary", onclick: act(newDialog) }, t("lab.new")), cmpBtn),
+  const cc = colabCard();
+  main.replaceChildren(head(t("lab.title"), t("lab.lead"), h("button", { type: "button", class: "primary", onclick: act(newDialog) }, t("lab.new")), cmpBtn), cc.el,
     h("div", { class: "split" }, h("div", { class: "side" }, filters, h("div", { class: "card", style: "padding:6px; max-height:70vh; overflow:auto" }, list), h("p", { class: "hint" }, t("lab.compare_hint"))), detail));
   drawFilters();
   await load();
+  cc.refresh().catch((e) => toast(e.message));
   await drawDetail();
+  let tick = 0;
   every(2000, async () => {
     if (S.view !== "lab") return;
-    try { await load(); if (!st.compare) await drawDetail(); } catch (e) { /* next tick */ }
+    try {
+      await load();
+      if (!st.compare) await drawDetail();
+      const lg = (cc.data || {}).login || {};
+      if (++tick % 10 === 0 || ["starting", "url", "checking"].includes(lg.state)) await cc.refresh();
+    } catch (e) { /* next tick */ }
   });
 }
 

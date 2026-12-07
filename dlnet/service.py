@@ -218,6 +218,9 @@ class Job:
         return {k: getattr(self, k) for k in self.FIELDS}
 
 
+REMOTE_SLOTS = 4
+
+
 class Jobs:
     """A queue of subprocess jobs with `max_jobs` workers; state survives a restart of the server
     (a job that was running when the server stopped is reported as `lost`). Several servers may
@@ -230,6 +233,9 @@ class Jobs:
         self.lock = threading.Lock()
         self.jobs: dict[str, Job] = {}
         self.queue: queue.Queue = queue.Queue()
+        self.remote_queue: queue.Queue = (
+            queue.Queue()
+        )  # kind "colab": a driver that waits for a remote machine
         self.max_jobs = max(1, int(max_jobs))
         for f in sorted(self.dir.glob("*.json")):
             with contextlib.suppress(ValueError, KeyError, OSError):
@@ -245,8 +251,12 @@ class Jobs:
                     j.done.set()
                     self._save(j)
                 self.jobs[j.id] = j
-        self.workers = [threading.Thread(target=self._work, daemon=True, name=f"dlnet-job-{i}")
+        self.workers = [threading.Thread(target=self._work, args=(self.queue,), daemon=True, name=f"dlnet-job-{i}")
                         for i in range(self.max_jobs)]  # fmt: skip
+        # a remote training uses almost no local CPU: it does not take a local slot (the number of Colab
+        # sessions is limited by the Colab settings, dlnet/colab.py)
+        self.workers += [threading.Thread(target=self._work, args=(self.remote_queue,), daemon=True, name=f"dlnet-remote-{i}")
+                         for i in range(REMOTE_SLOTS)]  # fmt: skip
         for w in self.workers:
             w.start()
 
@@ -268,12 +278,12 @@ class Jobs:
         with self.lock:
             self.jobs[j.id] = j
             self._save(j)
-        self.queue.put(j.id)
+        (self.remote_queue if kind == "colab" else self.queue).put(j.id)
         return j
 
-    def _work(self) -> None:
+    def _work(self, q: queue.Queue) -> None:
         while True:
-            j = self.jobs[self.queue.get()]
+            j = self.jobs[q.get()]
             with self.lock:
                 if j.cancel_requested or j.status != "queued":
                     continue

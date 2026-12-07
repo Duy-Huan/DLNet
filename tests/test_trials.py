@@ -427,3 +427,12 @@ def test_train_tool_without_promotion_and_without_waiting(ws):
         assert not (root / pkg / "model.pt").exists()  # kept in the trial only
     finally:
         svc.close()
+
+
+def test_several_gpus_spread_the_trainings(tr, monkeypatch):
+    t, pkg = tr
+    monkeypatch.setattr(trials.envsetup, "scan", lambda: {"gpus": [{}, {}]})
+    monkeypatch.setattr(t, "_launch", lambda *a, **k: None)
+    t.start(pkg, "data/t.csv", {"target": "y", "epochs": 1, "device": "auto"})
+    tid = max(p.name for p in (t.ws.root / "trials").iterdir())
+    assert t.get(tid)["hparams"]["device"] == "cuda:0"

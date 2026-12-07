@@ -121,6 +121,8 @@ real trainings of designed networks: start, follow, compare, report (trials/<id>
 | `--lr` |  |  | learning rate (default: the searched one) |
 | `--wd` |  |  | weight decay |
 | `--batch` |  |  | batch size |
+| `--backend` |  | `local` | train: where (colab: a Google Colab machine; the data goes to Google; needs dlnet colab login) (một trong: local, colab) |
+| `--gpu` |  |  | train on colab: T4 \| L4 \| G4 \| H100 \| A100 \| cpu (default T4) |
 | `--offset` |  | `0` | curve: start at this byte of metrics.jsonl |
 | `--no-promote` |  |  | train: keep the weights in the trial only (default: also copy them into the package) |
 
@@ -137,6 +139,23 @@ scan this machine's GPU and install the PyTorch build that fits it (into DLNET_E
 | `--dry-run` |  |  | setup: only print what would be installed |
 | `--auto` |  |  | setup: do nothing unless a GPU is found and torch does not use it yet (container start) |
 | `--no-check` |  |  | setup: do not ask the index first whether it has the wheel |
+
+## `dlnet colab`
+
+Google Colab as a training machine: login, compute units, sessions (needs the `colab` program: pip install google-colab-cli)
+
+| Tùy chọn | Bắt buộc | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `action` | có |  | what to do (một trong: status, usage, login, logout, sessions, stop, settings, run-trial) |
+| `ids` |  |  | run-trial: the trial folder |
+| `--workspace` |  | `.` | the workspace folder (default: here) |
+| `--json` |  |  | print JSON (for scripts and AI) |
+| `--session` |  |  | stop: the session name (see `dlnet colab sessions`) |
+| `--refresh` |  |  | usage/status: ask Colab now instead of using the last answer |
+| `--warn-units` |  |  | settings: warn below this many compute units |
+| `--warn-hours` |  |  | settings: warn when less than this many hours are left |
+| `--block-units` |  |  | settings: refuse to start a session below this balance |
+| `--max-sessions` |  |  | settings: Colab sessions at the same time |
 
 ## `dlnet ui`
 

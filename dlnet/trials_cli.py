@@ -18,7 +18,7 @@ import json
 import sys
 import time
 
-from . import report, service, trials
+from . import colab, report, service, trials
 from .service import ServiceError
 
 ACTIONS = ("list", "show", "curve", "report", "compare", "logs", "train", "resume", "clone", "promote",
@@ -60,6 +60,9 @@ def add_parser(sub):
     p.add_argument("--lr", type=float, help="learning rate (default: the searched one)")
     p.add_argument("--wd", type=float, help="weight decay")
     p.add_argument("--batch", type=int, help="batch size")
+    p.add_argument("--backend", choices=["local", "colab"], default="local",
+                   help="train: where (colab: a Google Colab machine; the data goes to Google; needs dlnet colab login)")  # fmt: skip
+    p.add_argument("--gpu", help="train on colab: T4 | L4 | G4 | H100 | A100 | cpu (default T4)")
     p.add_argument(
         "--offset", type=int, default=0, help="curve: start at this byte of metrics.jsonl"
     )
@@ -123,7 +126,8 @@ def _finish(args, tr: trials.Trials, t: dict) -> int:
 def run(args) -> int:
     ws = service.Workspace(args.workspace)
     jobs = service.Jobs(ws, 1)
-    tr = trials.Trials(ws, jobs)
+    svc = colab.ColabService(ws.root)
+    tr = trials.Trials(ws, jobs, svc)
     act, ids = args.action, args.ids
     try:
         if act == "list":
@@ -133,7 +137,8 @@ def run(args) -> int:
         if act == "train":
             if not args.package or not args.data:
                 raise ServiceError("train needs --package and --data")
-            t = tr.start(args.package, args.data, _hparams(args), promote=not args.no_promote)
+            t = tr.start(args.package, args.data, _hparams(args), args.backend, promote=not args.no_promote,
+                         options={"gpu": args.gpu})  # fmt: skip
             if not args.json:
                 print(f"{t['id']}: training {t['package']} on {t['data']}", flush=True)
             return _finish(args, tr, follow(tr, t["id"], sys.stderr if args.json else None))
@@ -172,4 +177,5 @@ def run(args) -> int:
         print(f"dlnet trials: {e}", file=sys.stderr)
         return 2
     finally:
+        svc.close()
         jobs.shutdown()

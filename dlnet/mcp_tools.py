@@ -177,6 +177,10 @@ TOOLS = [
           "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
           "lr": {"type": "number", "description": "learning rate (default: the one the design searched)"},
           "wd": {"type": "number", "description": "weight decay"}, "batch": {**I, "description": "batch size"},
+          "backend": {**S, "enum": ["local", "colab"], "default": "local",
+                      "description": "colab trains on a Google Colab machine (needs a login; the data is uploaded "
+                      "to Google and compute units are spent): see dlnet_colab_usage first"},
+          "gpu": {**S, "description": "colab only: T4 | L4 | G4 | H100 | A100 | cpu (default T4)"},
           "promote": {"type": "boolean", "default": True, "description": "also copy the weights into the package "
                       "(so dlnet_predict uses them); false keeps them in the trial only"},
           "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
@@ -186,6 +190,12 @@ TOOLS = [
          "now. `action` scan | plan | status. Installing the build is `dlnet env setup` (CLI or the "
          "dashboard), not a tool: it downloads gigabytes.",
          {"action": {**S, "enum": ["scan", "plan", "status"], "default": "status"}}),
+    tool("dlnet_colab_usage", "Google Colab compute units and sessions",
+         "Whether the colab program is installed and logged in, the compute-unit balance, the usage rate per "
+         "hour, the hours left at that rate, the sessions running on the account (GPU, shape, status), the "
+         "alerts against the user's thresholds and the balance history. Read this before starting a trial "
+         "or sweep with backend colab; `estimate_hours` and `estimate_trials` add the expected cost of a batch.",
+         {"refresh": {**B, "default": False}, "estimate_trials": I, "estimate_hours": {"type": "number"}}),
     tool("dlnet_trials", "List training trials",
          "The trials (real trainings of designed networks) of this workspace, newest first: id, status, network, "
          "data, hyperparameters, epochs done, best validation score, final scores, time. Filter by status "
@@ -298,6 +308,7 @@ class Service:
         self._ws: service.Workspace | None = None
         self._jobs: service.Jobs | None = None
         self._trials = None
+        self._colab = None
         self._lock = threading.Lock()  # workspace / jobs creation
         self._torch = threading.Lock()  # one in-process torch tool at a time
         self.started = time.time()
@@ -319,16 +330,28 @@ class Service:
             return self._jobs
 
     @property
+    def colab(self):
+        from .colab import ColabService
+
+        root = self.ws.root
+        with self._lock:
+            if self._colab is None:
+                self._colab = ColabService(root)
+            return self._colab
+
+    @property
     def trials(self):
         from .trials import Trials
 
-        ws, jobs = self.ws, self.jobs
+        ws, jobs, colab = self.ws, self.jobs, self.colab
         with self._lock:
             if self._trials is None:
-                self._trials = Trials(ws, jobs)
+                self._trials = Trials(ws, jobs, colab)
             return self._trials
 
     def close(self) -> None:
+        if self._colab is not None:
+            self._colab.close()
         if self._jobs is not None:
             self._jobs.shutdown()
 
@@ -746,13 +769,27 @@ class Service:
             self.ws.rel(pkg),
             self.ws.rel(Path(ns.data)),
             hp,
+            a.get("backend") or "local",
             promote=a.get("promote", True) is not False,
+            options={"gpu": a.get("gpu")},
         )
         out = self._wait(self.jobs.get(t["job_id"]), a, progress, cancelled)
         self.trials.get(
             t["id"]
         )  # the weights of a succeeded trial are copied into the package here
         return {**out, "trial": t["id"]}
+
+    def tool_colab_usage(self, a, progress, cancelled):
+        out = self.colab.summary(fresh=bool(a.get("refresh")))
+        if out["balance"] is not None:
+            self.colab.record(
+                {"balance": out["balance"], "rate": out["rate"], "assignments": out["assignments"]}
+            )
+        if a.get("estimate_trials"):
+            out["estimate"] = self.colab.estimate(
+                int(a["estimate_trials"]), float(a.get("estimate_hours") or 1.0)
+            )
+        return out
 
     def tool_env(self, a, progress, cancelled):
         act = a.get("action", "status")

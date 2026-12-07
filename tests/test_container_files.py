@@ -36,6 +36,15 @@ def test_compose_and_quadlet_publish_both_ports_on_loopback_only():
         assert "127.0.0.1:8766:8766" in text and "127.0.0.1:8765:8765" in text, f
         assert "/workspace" in text and "ghcr.io/duy-huan/dlnet" in text, f
     assert (ROOT / "packaging/container/dlnet-work.volume").exists()
+    assert (ROOT / "packaging/container/dlnet-colab.volume").exists()
+
+
+def test_colab_login_has_its_own_volume():
+    cf = (ROOT / "Containerfile").read_text()
+    assert "google-colab-cli" in cf and "keyrings.alt" in cf and "DLNET_COLAB_DIR=/colab" in cf
+    assert '"/colab"' in cf
+    assert "dlnet-colab:/colab" in (ROOT / "compose.yaml").read_text()
+    assert "dlnet-colab.volume:/colab" in (ROOT / "packaging/container/dlnet.container").read_text()
 
 
 def test_ignore_files_agree_and_keep_the_build_inputs():

@@ -15,6 +15,8 @@ services:
       - "127.0.0.1:8765:8765"
     volumes:
       - ${DLNET_WORKSPACE:-dlnet-work}:/workspace:Z
+      # the Google Colab login (Lab page), apart from the workspace so a shared workspace never carries it
+      - dlnet-colab:/colab:Z
     environment:
       - DLNET_TOKEN=${DLNET_TOKEN:-}
     # GPU (NVIDIA): uncomment ONE of the two. The container then scans the GPU and installs the matching
@@ -31,3 +33,4 @@ services:
       retries: 3
 volumes:
   dlnet-work:
+  dlnet-colab:

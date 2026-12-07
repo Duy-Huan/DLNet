@@ -1,0 +1,2 @@
+# The volume that holds the Google Colab login (token, mode 0600); remove it to log out for good.
+[Volume]

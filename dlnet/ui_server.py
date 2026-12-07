@@ -447,6 +447,31 @@ class App:
                                  title="dlnet " + " ".join(line)[:160])  # fmt: skip
         return {"job_id": j.id, "argv": ["dlnet", *line]}
 
+    def colab_api(self, method: str, sub: str, q: dict, body: dict) -> dict:
+        """The Colab card of the Lab page: status and usage, login (URL, then the pasted code), settings, stop."""
+        c = self.svc.colab
+        if sub in ("", "/"):
+            c.start_polling()  # the balance history grows while the Lab page is used
+            return c.summary(fresh=q.get("refresh") == "1")
+        if sub == "/estimate":
+            return c.estimate(int(q.get("trials") or 1), float(q.get("hours") or 1.0))
+        if method != "POST":
+            raise KeyError(sub)
+        if sub == "/login":
+            return c.login.start()
+        if sub == "/login/code":
+            return c.login.submit(str(body.get("code") or ""))
+        if sub == "/login/cancel":
+            c.login.cancel()
+            return c.login.snapshot()
+        if sub == "/logout":
+            return c.logout()
+        if sub == "/stop":
+            return c.stop_session(str(body.get("name") or ""))
+        if sub == "/settings":
+            return c.set_settings(body)
+        raise KeyError(sub)
+
     def models(self) -> list[dict]:
         """Every network a design run proposed (one row per Top-K package), best first per run."""
         rows = []
@@ -803,6 +828,10 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     body.setdefault("wait", 0)  # the page polls; a request never blocks
                 return self._send(200, {"ok": True, "result": app.svc.call(name, body)})
+            if path.startswith("/api/lab/colab"):
+                return self._send(
+                    200, app.colab_api(method, path[len("/api/lab/colab") :], q, body)
+                )
             if path == "/api/tools":
                 return self._send(
                     200,
