@@ -84,6 +84,9 @@ Mọi đường dẫn là **tương đối so với workspace** (`data/iris.csv`
 | `dlnet_info` | phiên bản, thiết bị (GPU / CPU), cấu trúc workspace, giới hạn, thứ tự dùng tool |
 | `dlnet_files`, `dlnet_read_file`, `dlnet_write_file` | liệt kê, đọc tệp văn bản (report.md, model.py, log), ghi tệp nhỏ (CSV, thẻ paper; ≤ 5 MB) |
 | `dlnet_fetch` | tải một URL https công khai về `data/` (chỉ khi bật `--allow-fetch`; địa chỉ nội bộ bị từ chối) |
+| `dlnet_trials`, `dlnet_trial`, `dlnet_trial_curve`, `dlnet_trial_report`, `dlnet_trial_compare`, `dlnet_trial_control` | các lần huấn luyện thật (trial): danh sách, chi tiết, đường cong, báo cáo, so sánh, dừng / resume / nhân bản / dùng trọng số; xem [lab.md](lab.md) |
+| `dlnet_env`, `dlnet_colab_usage` | GPU và bản PyTorch của máy; compute unit, phiên và cảnh báo của Google Colab |
+| `dlnet_sweep` | quét siêu tham số của Top-K (plan, start, show, rank, cancel, promote), chạy song song local + Colab |
 | `dlnet_profile` | nạp dữ liệu: plugin, hồ sơ, data card |
 | `dlnet_candidates` | pool hạt giống DLNet sẽ tìm, kèm spec của từng ứng viên |
 | `dlnet_zoo`, `dlnet_check_spec` | danh mục module; kiểm tra tĩnh một kiến trúc do AI viết (số tham số, shape, sơ đồ khối SVG) |
