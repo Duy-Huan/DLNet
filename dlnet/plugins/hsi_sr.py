@@ -22,7 +22,7 @@ from . import DomainPlugin
 HERE = Path(__file__).parent.parent
 
 TRAIN_PY = '''"""Full training recipe for this hyperspectral super-resolution baseline. Usage:
-    python train.py --data cube.mat [--cube-key K] [--epochs 100] [--seed 0] [--device auto] [--amp auto]
+    python train.py --data cube.mat [--cube-key K] [--epochs 100] [--seed 0] [--device auto] [--amp auto] [--lr 1e-3] [--wd 1e-2] [--batch 64]
 The cube is the high-resolution ground truth; its low-resolution input is simulated as in the search.
 Requires: torch, numpy (scipy for .mat).
 """
@@ -43,6 +43,9 @@ ap.add_argument("--epochs", type=int, default=cfg["recipe"]["epochs"])
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:1 | mps")
 ap.add_argument("--amp", default="auto", choices=["auto", "off", "bf16", "fp16"])
+ap.add_argument("--lr", type=float, default=cfg["arch"]["lr"], help="learning rate (default: the searched one)")
+ap.add_argument("--wd", type=float, default=cfg["arch"]["wd"], help="weight decay")
+ap.add_argument("--batch", type=int, default=cfg["arch"]["batch"], help="batch size")
 a = ap.parse_args()
 
 dc = cfg["data"]
@@ -52,11 +55,10 @@ print("data:", data["info"])
 model = build_model(cfg["arch"], data["in_dim"], data["out_dim"])
 print(f"params={count_params(model):,} epochs={a.epochs}")
 tr, best_val = core.train_full(
-    model, data, cfg["arch"]["lr"], cfg["arch"]["wd"], cfg["arch"]["batch"], a.epochs, seed=a.seed,
+    model, data, a.lr, a.wd, a.batch, a.epochs, seed=a.seed,
     device=a.device, amp=a.amp, recipe=cfg["recipe"].get("name"),
 )
-print("val :", tr.evaluate("va"))
-print("test:", tr.evaluate("te"))
+core.report_final(tr)
 core.save_artifacts(model, data, HERE)
 print(f"saved {HERE / 'model.pt'} and preprocess.json; upscale a low-resolution cube with: "
       "python predict.py --data <low-resolution cube> --out sr.npy")

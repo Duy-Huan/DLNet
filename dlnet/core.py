@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import math
+import os
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -570,15 +573,79 @@ def train_full(
     sched = torch.optim.lr_scheduler.LambdaLR(tr.opt, factor)
     best, best_state = -math.inf, None
     tr.history = []  # one row per epoch: training loss, validation score, learning rate
-    for e in range(epochs):
+    start = 0
+    track = track_dir()
+    if track is not None:
+        track.mkdir(parents=True, exist_ok=True)
+        ck = track / "last.pt"
+        if os.environ.get("DLNET_RESUME") == "1" and ck.exists():  # continue an interrupted run
+            s = torch.load(ck, map_location="cpu", weights_only=True)
+            model.load_state_dict(s["model"])
+            tr.opt.load_state_dict(s["opt"])
+            sched.load_state_dict(s["sched"])
+            best, best_state, tr.history, start = (
+                s["best"],
+                s["best_state"],
+                s["history"],
+                s["epoch"],
+            )
+    every = max(1, int(os.environ.get("DLNET_CKPT_EVERY") or 5))
+    for e in range(start, epochs):
+        t0 = time.perf_counter()
         lr = tr.opt.param_groups[0]["lr"]
         tr.fit(1, scheduler=sched)
         v = tr.evaluate("va")["score"]
         tr.history.append({"epoch": e + 1, "train_loss": tr.last_train_loss, "val": v, "lr": lr})
         if v > best:
             best, best_state = v, copy.deepcopy(model.state_dict())
+        if track is not None:
+            mem = torch.cuda.max_memory_allocated() / 2**20 if tr.device.type == "cuda" else None
+            track_row(
+                track, {**tr.history[-1], "seconds": time.perf_counter() - t0, "gpu_mem_mb": mem}
+            )
+            if (e + 1) % every == 0 or e + 1 == epochs:
+                state = {"model": model.state_dict(), "opt": tr.opt.state_dict(), "sched": sched.state_dict(),
+                         "best": best, "best_state": best_state, "history": tr.history, "epoch": e + 1}  # fmt: skip
+                torch.save(state, track / "last.pt.tmp")
+                os.replace(track / "last.pt.tmp", track / "last.pt")
     model.load_state_dict(best_state)
     return tr, best
+
+
+def track_dir():
+    """The folder training progress is recorded in (DLNET_TRACK), or None: set by `dlnet trials` and the
+    dashboard so that every epoch of a run is kept (metrics.jsonl), whichever machine runs it."""
+    d = os.environ.get("DLNET_TRACK")
+    return Path(d) if d else None
+
+
+def _json_safe(x):
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    if isinstance(x, (float, np.floating)) and not math.isfinite(x):
+        return None  # NaN / inf are not JSON
+    if isinstance(x, np.generic):
+        return x.item()
+    return x
+
+
+def track_row(folder, row) -> None:
+    """Append one line to <folder>/metrics.jsonl (one JSON object, flushed, so a viewer can follow it)."""
+    with open(Path(folder) / "metrics.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(_json_safe(row)) + "\n")
+
+
+def report_final(tr) -> None:
+    """The last lines of train.py: print the validation and test scores (as always) and, when the run
+    is tracked, record them as the closing row of metrics.jsonl."""
+    val, test = tr.evaluate("va"), tr.evaluate("te")
+    print("val :", val)
+    print("test:", test)
+    track = track_dir()
+    if track is not None:
+        track_row(track, {"final": True, "val": val, "test": test})
 
 
 # ------------------------------------------------------------------------ artifacts

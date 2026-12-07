@@ -863,6 +863,9 @@ def build_parser() -> argparse.ArgumentParser:
     from . import mcp_http
 
     mcp_http.add_parser(sub)
+    from . import trials_cli
+
+    trials_cli.add_parser(sub)
     from . import ui_server
 
     ui_server.add_parser(sub)
@@ -930,7 +933,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    from . import gan_run, ui_server, unfold_run
+    from . import gan_run, trials_cli, ui_server, unfold_run
 
     args = build_parser().parse_args(argv)
     if args.cmd == "paper":
@@ -970,6 +973,8 @@ def main(argv=None) -> int:
         from . import mcp_http
 
         return mcp_http.run(args)
+    if args.cmd == "trials":
+        return trials_cli.run(args)
     if args.cmd == "unfold":
         return unfold_run.run(args)
     if args.cmd == "gan":

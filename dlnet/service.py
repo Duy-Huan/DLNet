@@ -208,6 +208,7 @@ class Job:
         self.owner = kw.get("owner", os.getpid())  # the server process that runs the job
         self.pid = kw.get("pid")  # the job's own process while it runs
         self.proc: subprocess.Popen | None = None
+        self.env: dict = {}
         self.done = threading.Event()
         self.cancel_requested = False
         if self.status in FINAL:
@@ -258,9 +259,12 @@ class Jobs:
         tmp.replace(self.dir / f"{j.id}.json")
 
     def submit(self, kind: str, argv: list[str], cwd: Path | None = None, out: Path | None = None,
-               title: str | None = None, extra: dict | None = None) -> Job:  # fmt: skip
+               title: str | None = None, extra: dict | None = None, env: dict | None = None) -> Job:  # fmt: skip
         j = Job(kind=kind, argv=[str(a) for a in argv], cwd=str(cwd or self.ws.root),
                 out=self.ws.rel(out) if out else None, title=title or kind, extra=extra)  # fmt: skip
+        j.env = {
+            str(k): str(v) for k, v in (env or {}).items()
+        }  # environment of this job only (not saved)
         with self.lock:
             self.jobs[j.id] = j
             self._save(j)
@@ -278,7 +282,7 @@ class Jobs:
             code, err = None, None
             try:
                 with open(self.log_path(j), "ab") as log:
-                    env = {**os.environ, **(self.env or {}), "PYTHONUNBUFFERED": "1"}
+                    env = {**os.environ, **(self.env or {}), **j.env, "PYTHONUNBUFFERED": "1"}
                     kw = {"start_new_session": True} if os.name == "posix" else {
                         "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}  # fmt: skip
                     j.proc = subprocess.Popen(j.argv, cwd=j.cwd, stdout=log, stderr=subprocess.STDOUT,

@@ -29,7 +29,7 @@ import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import service
+from . import service, trials
 from .service import ServiceError
 
 BUDGET = re.compile(r"^(\d+(?:\.\d+)?)(s|m|h|ep)$")
@@ -170,9 +170,42 @@ TOOLS = [
          {"package": {**S, "description": "package folder"}}, ["package"]),
     tool("dlnet_train", "Train a baseline in full",
          "Run the package's own train.py (the full recipe) on a dataset and report validation and test metrics; "
-         "the weights (model.pt) and preprocess.json are saved in the package. Background job, like dlnet_design.",
+         "the weights (model.pt) and preprocess.json are saved in the package. Every training is recorded as a "
+         "trial (see dlnet_trials: hyperparameters, one metrics row per epoch, report). Background job, like "
+         "dlnet_design.",
          {"package": S, **{k: DATA_ARGS[k] for k in ("data", "target", "x_key", "y_key", "gt", "cube_key", "gt_key")},
-          "epochs": I, "seed": I, "device": S, "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
+          "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
+          "lr": {"type": "number", "description": "learning rate (default: the one the design searched)"},
+          "wd": {"type": "number", "description": "weight decay"}, "batch": {**I, "description": "batch size"},
+          "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
+    tool("dlnet_trials", "List training trials",
+         "The trials (real trainings of designed networks) of this workspace, newest first: id, status, network, "
+         "data, hyperparameters, epochs done, best validation score, final scores, time. Filter by status "
+         "(queued | running | succeeded | failed | cancelled | lost) or package.",
+         {"status": S, "package": S, "limit": {**I, "default": 50}}),
+    tool("dlnet_trial", "One training trial",
+         "Everything about a trial: hyperparameters (used and searched by the design), state, device, the last "
+         "epochs of metrics, final scores, files.",
+         {"trial": {**S, "description": "trial id, tr-YYMMDD-HHMMSS-xxxx"}}, ["trial"]),
+    tool("dlnet_trial_curve", "Per-epoch metrics of a trial",
+         "The rows of metrics.jsonl (epoch, train_loss, val, lr, seconds, gpu_mem_mb) from byte `offset`; call "
+         "again with the returned `offset` to follow a running trial. `final` holds the closing scores.",
+         {"trial": S, "offset": {**I, "default": 0}}, ["trial"]),
+    tool("dlnet_trial_report", "Analysis report of a trial",
+         "Write and return report.md of a trial (hyperparameters, result, rule-based analysis: overfitting, "
+         "convergence, noise, comparison with the design's estimate) and curves.svg.",
+         {"trial": S}, ["trial"]),
+    tool("dlnet_trial_compare", "Compare trials",
+         "Hyperparameters, best/final scores, time and curves of two or more trials side by side, as data and "
+         "as a markdown table; names the best.",
+         {"trials": {"type": "array", "items": S, "minItems": 2}}, ["trials"]),
+    tool("dlnet_trial_control", "Stop, resume, clone, promote or delete a trial",
+         "action: cancel a running trial; resume an interrupted one from its checkpoint; clone it (optionally "
+         "with other epochs / seed / lr / wd / batch / device / amp) as a new trial; promote copies its weights "
+         "into the original package; delete removes it.",
+         {"trial": S, "action": {**S, "enum": ["cancel", "resume", "clone", "promote", "delete"]},
+          "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
+          "lr": {"type": "number"}, "wd": {"type": "number"}, "batch": I}, ["trial", "action"], RW),
     tool("dlnet_predict", "Predict with a trained baseline",
          "Run the package's predict.py on new data (same columns / shape as the training data, labels not "
          "needed) and write the predictions (.npy, or .csv). Background job.",
@@ -256,6 +289,7 @@ class Service:
         self.max_seconds = _seconds(max_budget)
         self._ws: service.Workspace | None = None
         self._jobs: service.Jobs | None = None
+        self._trials = None
         self._lock = threading.Lock()  # workspace / jobs creation
         self._torch = threading.Lock()  # one in-process torch tool at a time
         self.started = time.time()
@@ -275,6 +309,16 @@ class Service:
             if self._jobs is None:
                 self._jobs = service.Jobs(ws, self.max_jobs)
             return self._jobs
+
+    @property
+    def trials(self):
+        from .trials import Trials
+
+        ws, jobs = self.ws, self.jobs
+        with self._lock:
+            if self._trials is None:
+                self._trials = Trials(ws, jobs)
+            return self._trials
 
     def close(self) -> None:
         if self._jobs is not None:
@@ -687,17 +731,46 @@ class Service:
         pkg = self._package(a["package"])
         if not (pkg / "train.py").exists():
             raise ServiceError(f"{self.ws.rel(pkg)} has no train.py")
-        ns = self._namespace(a)
-        argv = [*service.package_python(), str(pkg / "train.py"), "--data", ns.data]
-        for k, flag in (("target", "--target"), ("x_key", "--x-key"), ("y_key", "--y-key"), ("cube_key", "--cube-key"),
-                        ("gt_key", "--gt-key"), ("epochs", "--epochs"), ("seed", "--seed"), ("device", "--device")):  # fmt: skip
-            if a.get(k) not in (None, ""):
-                argv += [flag, str(a[k])]
-        if ns.gt:
-            argv += ["--gt", ns.gt]
-        job = self.jobs.submit("train", argv, cwd=pkg, out=pkg, title=f"train {self.ws.rel(pkg)}",
-                               extra={"package": self.ws.rel(pkg)})  # fmt: skip
-        return self._wait(job, a, progress, cancelled)
+        ns = self._namespace(a)  # checks the data (and ground truth) paths
+        hp = {k: a[k] for k in trials.FLAGS if a.get(k) not in (None, "")}
+        t = self.trials.start(self.ws.rel(pkg), self.ws.rel(Path(ns.data)), hp, promote=True)
+        out = self._wait(self.jobs.get(t["job_id"]), a, progress, cancelled)
+        return {**out, "trial": t["id"]}
+
+    def tool_trials(self, a, progress, cancelled):
+        rows = self.trials.listing(int(a.get("limit", 50)), a.get("status"), a.get("package"))
+        return {"trials": rows, "count": len(rows)}
+
+    def tool_trial(self, a, progress, cancelled):
+        t = self.trials.get(a["trial"])
+        t["recent"] = trials.read_metrics(self.trials.path(a["trial"]))["rows"][-5:]
+        return t
+
+    def tool_trial_curve(self, a, progress, cancelled):
+        return self.trials.metrics(a["trial"], int(a.get("offset", 0)))
+
+    def tool_trial_report(self, a, progress, cancelled):
+        from . import report
+
+        return report.build(self.trials, a["trial"])
+
+    def tool_trial_compare(self, a, progress, cancelled):
+        from . import report
+
+        data = self.trials.compare(list(a["trials"]))
+        return {**data, "markdown": report.compare_markdown(data)}
+
+    def tool_trial_control(self, a, progress, cancelled):
+        act, tid = a["action"], a["trial"]
+        if act == "cancel":
+            return self.trials.cancel(tid)
+        if act == "resume":
+            return self.trials.resume(tid)
+        if act == "promote":
+            return self.trials.promote(tid)
+        if act == "delete":
+            return self.trials.delete(tid)
+        return self.trials.clone(tid, {k: a[k] for k in trials.FLAGS if a.get(k) not in (None, "")})
 
     def tool_predict(self, a, progress, cancelled):
         pkg = self._package(a["package"])

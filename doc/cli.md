@@ -94,6 +94,36 @@ run DLNet as a remote MCP server (Streamable HTTP) for Claude Code, Codex, Antig
 | `--keyfile` |  |  | TLS private key (PEM) |
 | `--quiet` |  |  | no access log |
 
+## `dlnet trials`
+
+real trainings of designed networks: start, follow, compare, report (trials/<id>/ of the workspace; also in the dashboard and as MCP tools)
+
+| Tùy chọn | Bắt buộc | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `action` | có |  | what to do (train starts a new trial) (một trong: list, show, curve, report, compare, logs, train, resume, clone, promote, cancel, delete) |
+| `ids` |  |  | trial id(s): tr-YYMMDD-HHMMSS-xxxx (see `dlnet trials list`) |
+| `--workspace` |  | `.` | the workspace folder (data/, runs/, jobs/, trials/); default: here |
+| `--json` |  |  | print JSON (for scripts and AI) |
+| `--status` |  |  | list: only this status (queued, running, succeeded, failed, cancelled, lost) |
+| `--limit` |  | `50` | list: at most this many trials |
+| `--package` |  |  | train: the package folder of a design run, e.g. runs/x/top1_resmlp |
+| `--data` |  |  | train: the data file of the workspace |
+| `--target` |  |  | train: target column of a CSV |
+| `--x-key` |  |  | train: inputs of a .npz |
+| `--y-key` |  |  | train: targets of a .npz |
+| `--cube-key` |  |  | train: variable of the cube in a .mat |
+| `--gt-key` |  |  | train: variable of the ground truth |
+| `--gt` |  |  | train: ground-truth file of a hyperspectral cube |
+| `--epochs` |  |  | epochs (default: the design's recipe) |
+| `--seed` |  |  | seed |
+| `--device` |  |  | auto \| cpu \| cuda \| cuda:1 \| mps |
+| `--amp` |  |  | precision (một trong: auto, off, bf16, fp16) |
+| `--lr` |  |  | learning rate (default: the searched one) |
+| `--wd` |  |  | weight decay |
+| `--batch` |  |  | batch size |
+| `--offset` |  | `0` | curve: start at this byte of metrics.jsonl |
+| `--no-promote` |  |  | train: keep the weights in the trial only (default: also copy them into the package) |
+
 ## `dlnet ui`
 
 optional web interface on this machine (the CLI stays the main tool)
