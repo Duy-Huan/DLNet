@@ -132,7 +132,9 @@ class Activity:
     def seen(self, client: str, protocol: str | None = None) -> None:
         now = time.time()
         with self.lock:
-            c = self.clients.setdefault(client, {"client": client, "first": now, "calls": 0, "errors": 0})
+            c = self.clients.setdefault(
+                client, {"client": client, "first": now, "calls": 0, "errors": 0}
+            )
             c["last"] = now
             if protocol:
                 c["protocol"] = protocol
@@ -413,7 +415,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
             meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-            client = Activity.name(meta.get(mcp_server.META + "clientInfo"), self.headers.get("User-Agent"))
+            client = Activity.name(
+                meta.get(mcp_server.META + "clientInfo"), self.headers.get("User-Agent")
+            )
         self.server.activity.seen(client, version)
         return client
 
@@ -424,7 +428,9 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.time()
         resp = self.proto.handle(msg, notify, scope=scope)
         ok = resp is not None and "error" not in resp and not resp["result"].get("isError")
-        self.server.activity.call(client, (msg.get("params") or {}).get("name"), time.time() - t0, ok)
+        self.server.activity.call(
+            client, (msg.get("params") or {}).get("name"), time.time() - t0, ok
+        )
         return resp
 
     def _mismatch(self, msg, version, declared) -> str | None:
@@ -501,7 +507,9 @@ class Handler(BaseHTTPRequestHandler):
 
         threading.Thread(target=keepalive, daemon=True).start()
         try:
-            resp = self._handle(msg, client, lambda m: write(jsonsafe.dumps(m, default=str)), scope=sid)
+            resp = self._handle(
+                msg, client, lambda m: write(jsonsafe.dumps(m, default=str)), scope=sid
+            )
         finally:
             done.set()
         if resp is not None:

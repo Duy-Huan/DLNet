@@ -46,7 +46,9 @@ def _kind(a: argparse.Action) -> str:
 
 def _option(a: argparse.Action) -> dict:
     flag = max(a.option_strings, key=len) if a.option_strings else None
-    default = a.default if isinstance(a.default, (str, int, float, bool)) or a.default is None else None
+    default = (
+        a.default if isinstance(a.default, (str, int, float, bool)) or a.default is None else None
+    )
     if isinstance(a.default, list):
         default = list(a.default)
     return {"dest": a.dest, "flag": flag, "positional": not a.option_strings, "kind": _kind(a),
@@ -69,7 +71,9 @@ def commands() -> list[dict]:
         if name in MANAGED:
             row["managed"] = MANAGED[name]
         else:
-            row["options"] = [_option(a) for a in p._actions if not isinstance(a, argparse._HelpAction)]
+            row["options"] = [
+                _option(a) for a in p._actions if not isinstance(a, argparse._HelpAction)
+            ]
         out.append(row)
     return out
 

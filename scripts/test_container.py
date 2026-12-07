@@ -220,7 +220,11 @@ def main() -> int:
                     if m["running"]:
                         break
                     time.sleep(1)
-                assert m["running"] and m["container"] and m["url"] == f"http://127.0.0.1:{mcp_port}/mcp", m
+                assert (
+                    m["running"]
+                    and m["container"]
+                    and m["url"] == f"http://127.0.0.1:{mcp_port}/mcp"
+                ), m
                 tokens.append(m["token"])
                 h = json.loads(wait_http(f"http://127.0.0.1:{mcp_port}/healthz"))
                 assert h["version"] == __version__, h
@@ -229,28 +233,60 @@ def main() -> int:
                     "clientInfo": {"name": "claude-code", "version": "1"}}}  # fmt: skip
                 hd = {"Authorization": f"Bearer {m['token']}", "Content-Type": "application/json",
                       "Accept": "application/json", "MCP-Protocol-Version": "2025-11-25"}  # fmt: skip
-                r1 = urllib.request.urlopen(urllib.request.Request(m["url"], json.dumps(init).encode(), hd), timeout=20)
+                r1 = urllib.request.urlopen(
+                    urllib.request.Request(m["url"], json.dumps(init).encode(), hd), timeout=20
+                )
                 sid = r1.headers.get("Mcp-Session-Id")
                 hd["Mcp-Session-Id"] = sid
-                urllib.request.urlopen(urllib.request.Request(m["url"], json.dumps(
-                    {"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(), hd), timeout=20).read()
-                tl = urllib.request.urlopen(urllib.request.Request(m["url"], json.dumps(
-                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "dlnet_info", "arguments": {}}}
-                ).encode(), hd), timeout=60)
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        m["url"],
+                        json.dumps(
+                            {"jsonrpc": "2.0", "method": "notifications/initialized"}
+                        ).encode(),
+                        hd,
+                    ),
+                    timeout=20,
+                ).read()
+                tl = urllib.request.urlopen(
+                    urllib.request.Request(
+                        m["url"],
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 2,
+                                "method": "tools/call",
+                                "params": {"name": "dlnet_info", "arguments": {}},
+                            }
+                        ).encode(),
+                        hd,
+                    ),
+                    timeout=60,
+                )
                 assert json.loads(tl.read())["result"]["isError"] is False
                 try:
-                    urllib.request.urlopen(urllib.request.Request(m["url"], json.dumps(init).encode(),
-                                           {**hd, "Authorization": "Bearer wrong"}), timeout=20)
+                    urllib.request.urlopen(
+                        urllib.request.Request(
+                            m["url"],
+                            json.dumps(init).encode(),
+                            {**hd, "Authorization": "Bearer wrong"},
+                        ),
+                        timeout=20,
+                    )
                     raise AssertionError("the MCP server answered without the token")
                 except urllib.error.HTTPError as e:
                     assert e.code == 401, e.code
                 seen = api_json(ui_port, "/api/mcp", ui_tok)
                 assert seen["activity"]["calls"][0]["tool"] == "dlnet_info", seen["activity"]
                 assert seen["activity"]["sessions"][0]["client"] == "claude-code/1"
-                print(f"[container] default command: dashboard + MCP server (round {round_ + 1}), token OK, call seen")
+                print(
+                    f"[container] default command: dashboard + MCP server (round {round_ + 1}), token OK, call seen"
+                )
             finally:
                 subprocess.run([*eng, "rm", "-f", name], capture_output=True, check=False)
-        assert tokens[0] == tokens[1], "the token changed after a restart: clients would stop working"
+        assert tokens[0] == tokens[1], (
+            "the token changed after a restart: clients would stop working"
+        )
         print("[container] token and settings survive a restart on the same volume")
     print(f"[container] ALL OK ({Path(eng[0]).name}, {time.time() - t0:.0f}s)")
     return 0

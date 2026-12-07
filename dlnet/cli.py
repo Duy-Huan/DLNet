@@ -930,7 +930,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    from . import gan_run, unfold_run, ui_server
+    from . import gan_run, ui_server, unfold_run
 
     args = build_parser().parse_args(argv)
     if args.cmd == "paper":

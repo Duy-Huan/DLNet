@@ -31,7 +31,11 @@ CLIENTS = ("claude", "codex", "antigravity")
 TITLES = {"claude": "Claude Code", "codex": "Codex CLI", "antigravity": "Google Antigravity"}
 PROGRAMS = {"claude": ("claude",), "codex": ("codex",), "antigravity": ("agy", "antigravity")}
 # how each client names itself in clientInfo / User-Agent (matched case-insensitively)
-SIGNATURES = {"claude": ("claude",), "codex": ("codex",), "antigravity": ("antigravity", "agy", "gemini")}
+SIGNATURES = {
+    "claude": ("claude",),
+    "codex": ("codex",),
+    "antigravity": ("antigravity", "agy", "gemini"),
+}
 ACTIVE_SECONDS = 15 * 60
 
 
@@ -42,7 +46,10 @@ def config_path(client: str) -> Path:
     if client == "codex":
         return Path(os.environ.get("CODEX_HOME") or home / ".codex") / "config.toml"
     if client == "antigravity":
-        new, old = home / ".gemini" / "config" / "mcp_config.json", home / ".gemini" / "antigravity" / "mcp_config.json"
+        new, old = (
+            home / ".gemini" / "config" / "mcp_config.json",
+            home / ".gemini" / "antigravity" / "mcp_config.json",
+        )
         return old if old.exists() and not new.exists() else new
     raise ServiceError(f"unknown client {client!r}: one of {', '.join(CLIENTS)}")
 
@@ -114,7 +121,7 @@ def _toml_entry(lines: list[str]) -> dict | None:
     if not lines:
         return None
     text = "\n".join(lines)
-    url = re.search(r'^\s*url\s*=\s*"([^"]*)"', text, re.M)
+    url = re.search(r'^\s*url\s*=\s*"([^"]*)"', text, re.MULTILINE)
     auth = re.search(r'Authorization"?\s*=\s*"([^"]*)"', text)
     return {"url": url.group(1) if url else None, "auth": auth.group(1) if auth else None}
 
@@ -140,13 +147,19 @@ def connect(client: str, url: str, token: str | None) -> dict:
         rest = _toml_without(f.read_text(encoding="utf-8"))[0] if f.exists() else ""
         block = [f"[mcp_servers.{NAME}]", f"url = {_toml_str(url)}"]
         if headers:
-            block.append("http_headers = { Authorization = " + _toml_str(headers["Authorization"]) + " }")
+            block.append(
+                "http_headers = { Authorization = " + _toml_str(headers["Authorization"]) + " }"
+            )
         _write(f, (rest + "\n\n" if rest else "") + "\n".join(block) + "\n")
     else:
         d = _read_json(f)
         servers = d.get("mcpServers") if isinstance(d.get("mcpServers"), dict) else {}
         if client == "claude":
-            servers[NAME] = {"type": "http", "url": url, **({"headers": headers} if headers else {})}
+            servers[NAME] = {
+                "type": "http",
+                "url": url,
+                **({"headers": headers} if headers else {}),
+            }
         else:
             servers[NAME] = {"serverUrl": url, **({"headers": headers} if headers else {})}
         d["mcpServers"] = servers
