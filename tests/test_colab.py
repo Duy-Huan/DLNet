@@ -392,9 +392,10 @@ def test_stopping_a_colab_trial_stops_the_session(lab):
     t.cancel(g["id"])
     done = _wait(t, g["id"], 120)
     assert done["status"] == "cancelled"
-    assert (
-        json.loads((fake / "sessions.json").read_text()) == []
-    )  # the session was stopped on the way out
+    end = time.time() + 60
+    while json.loads((fake / "sessions.json").read_text()) and time.time() < end:
+        time.sleep(0.3)
+    assert json.loads((fake / "sessions.json").read_text()) == []  # stopped on the way out
 
 
 def test_bundle_with_ground_truth(ws, tmp_path):

@@ -110,14 +110,15 @@ def main(trial_dir: str) -> int:
     stop = threading.Event()
     try:
         say(f"creating session {name} ({gpu}); compute units are used until it is stopped")
+        created = True  # a stop during `new` may leave a session behind: the final stop covers it
         c, out = colab.run(
             ["new", "-s", name, *([] if gpu.lower() == "cpu" else ["--gpu", gpu])], 600
         )
         print(out.strip(), flush=True)
         if c != 0:
+            created = False
             say("could not create the session (Colab terms not accepted yet? no units? see above)")
             return 3
-        created = True
         save(stage="upload")
         z, argv = bundle(d, t, ws_root)
         say(f"uploading {z.stat().st_size / 1e6:.1f} MB (the package and the data go to Google)")
