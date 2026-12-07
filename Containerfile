@@ -10,6 +10,10 @@
 # command is the `dlnet` CLI. The token is made once and kept in the volume (or set it with
 # -e DLNET_TOKEN=...). Compose file: compose.yaml; systemd (Quadlet): packaging/container/.
 #
+# GPU: add `--device nvidia.com/gpu=all` (Podman + CDI) or `--gpus all` (Docker). On the first start with a GPU
+# the dashboard scans it and installs the matching PyTorch into /workspace/.env (a volume, so once);
+# `dlnet env status` shows the result, DLNET_AUTO_ENV=0 turns it off.
+#
 # Rootless Podman maps root in the container to your own user, so the files written in
 # /workspace are yours. With Docker add --user "$(id -u):$(id -g)". Tested by
 # scripts/test_container.py (CI job "container"). Details: doc/install.md.

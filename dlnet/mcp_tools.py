@@ -29,7 +29,7 @@ import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import service, trials
+from . import envsetup, service, trials
 from .service import ServiceError
 
 BUDGET = re.compile(r"^(\d+(?:\.\d+)?)(s|m|h|ep)$")
@@ -180,6 +180,12 @@ TOOLS = [
           "promote": {"type": "boolean", "default": True, "description": "also copy the weights into the package "
                       "(so dlnet_predict uses them); false keeps them in the trial only"},
           "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
+    tool("dlnet_env", "GPU and PyTorch build of this machine",
+         "What accelerators the machine has (NVIDIA GPUs with memory and driver, the highest CUDA the driver "
+         "runs, ROCm, Apple MPS), the PyTorch wheel that fits them and why, and the torch a fresh Python gets "
+         "now. `action` scan | plan | status. Installing the build is `dlnet env setup` (CLI or the "
+         "dashboard), not a tool: it downloads gigabytes.",
+         {"action": {**S, "enum": ["scan", "plan", "status"], "default": "status"}}),
     tool("dlnet_trials", "List training trials",
          "The trials (real trainings of designed networks) of this workspace, newest first: id, status, network, "
          "data, hyperparameters, epochs done, best validation score, final scores, time. Filter by status "
@@ -361,6 +367,7 @@ class Service:
         cuda = torch.cuda.is_available()
         return {
             "dlnet": __version__, "torch": torch.__version__,
+            "gpus": envsetup.scan()["gpus"],
             "device": {"cuda": cuda, "gpu": torch.cuda.get_device_name(0) if cuda else None,
                        "mps": bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()),
                        "cpu_threads": os.cpu_count()},
@@ -746,6 +753,14 @@ class Service:
             t["id"]
         )  # the weights of a succeeded trial are copied into the package here
         return {**out, "trial": t["id"]}
+
+    def tool_env(self, a, progress, cancelled):
+        act = a.get("action", "status")
+        if act == "scan":
+            return envsetup.scan()
+        if act == "plan":
+            return envsetup.plan(envsetup.scan())
+        return envsetup.status()
 
     def tool_trials(self, a, progress, cancelled):
         rows = self.trials.listing(int(a.get("limit", 50)), a.get("status"), a.get("package"))

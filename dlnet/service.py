@@ -32,7 +32,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import jsonsafe
+from . import envsetup, jsonsafe
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 TEXT_LIMIT = 200_000  # characters returned by read_file / log tails at most
@@ -282,7 +282,13 @@ class Jobs:
             code, err = None, None
             try:
                 with open(self.log_path(j), "ab") as log:
-                    env = {**os.environ, **(self.env or {}), **j.env, "PYTHONUNBUFFERED": "1"}
+                    env = {
+                        **os.environ,
+                        **envsetup.child_env(),
+                        **(self.env or {}),
+                        **j.env,
+                        "PYTHONUNBUFFERED": "1",
+                    }
                     kw = {"start_new_session": True} if os.name == "posix" else {
                         "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}  # fmt: skip
                     j.proc = subprocess.Popen(j.argv, cwd=j.cwd, stdout=log, stderr=subprocess.STDOUT,

@@ -124,6 +124,20 @@ real trainings of designed networks: start, follow, compare, report (trials/<id>
 | `--offset` |  | `0` | curve: start at this byte of metrics.jsonl |
 | `--no-promote` |  |  | train: keep the weights in the trial only (default: also copy them into the package) |
 
+## `dlnet env`
+
+scan this machine's GPU and install the PyTorch build that fits it (into DLNET_ENV_DIR; in the container /workspace/.env)
+
+| Tùy chọn | Bắt buộc | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `action` | có |  | scan \| plan \| setup \| status (một trong: scan, plan, setup, status) |
+| `--json` |  |  | print JSON (for scripts and AI) |
+| `--wheel` |  | `auto` | setup/plan: the torch build (default: by the GPU found) (một trong: auto, cpu, cu128, cu126, rocm6.4) |
+| `--index-url` |  |  | setup/plan: another wheel index than download.pytorch.org |
+| `--dry-run` |  |  | setup: only print what would be installed |
+| `--auto` |  |  | setup: do nothing unless a GPU is found and torch does not use it yet (container start) |
+| `--no-check` |  |  | setup: do not ask the index first whether it has the wheel |
+
 ## `dlnet ui`
 
 optional web interface on this machine (the CLI stays the main tool)

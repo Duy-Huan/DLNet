@@ -26,7 +26,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import service
+from . import envsetup, service
 from .service import ServiceError, Workspace
 
 FINAL = ("succeeded", "failed", "cancelled", "lost")
@@ -135,6 +135,15 @@ class Trials:
             raise ServiceError(f"unknown hyperparameter(s) {unknown}; use {sorted(FLAGS)}")
         if hp.get("gt"):
             hp["gt"] = self.ws.rel(self.ws.path(hp["gt"], must_exist=True))
+        if hp.get("device") in (None, "auto", "cuda"):
+            gpus = envsetup.scan()["gpus"] if self.jobs is not None else []
+            running = [x.get("hparams", {}).get("device") for x in self.listing(200, "running")]
+            running += [x.get("hparams", {}).get("device") for x in self.listing(200, "queued")]
+            pick = envsetup.pick_gpu(
+                running, len(gpus)
+            )  # several GPUs: the one with the fewest trainings
+            if pick:
+                hp["device"] = pick
         tid = new_id()
         d = self.dir / tid
         d.mkdir(parents=True)

@@ -40,7 +40,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, cli_schema, mcp_clients, mcp_tools, service
+from . import __version__, cli_schema, envsetup, mcp_clients, mcp_tools, service
 
 STATIC = Path(__file__).resolve().parent / "ui"
 UPLOAD_LIMIT = 8 * 1024**3
@@ -863,6 +863,19 @@ def add_parser(sub):
     return p
 
 
+def auto_env(app: App) -> str | None:
+    """In the container, a GPU on the host with no matching torch yet starts `dlnet env setup --auto` as a
+    job (visible on the Jobs page). Off with DLNET_AUTO_ENV=0. Returns the job id."""
+    if not os.environ.get("DLNET_CONTAINER") or os.environ.get("DLNET_AUTO_ENV") == "0":
+        return None
+    if (envsetup.env_dir() / envsetup.MARKER).exists():
+        return None
+    sc = envsetup.scan()
+    if not sc["gpus"] or not envsetup.plan(sc)["gpu_wheel"]:
+        return None
+    return app.command("env", {"action": "setup", "auto": True})["job_id"]
+
+
 def run(args) -> int:
     recent = load_state().get("recent") or []
     ws = args.workspace or next((p for p in recent if Path(p).is_dir()), None) or "dlnet-workspace"
@@ -873,6 +886,8 @@ def run(args) -> int:
               file=sys.stderr)  # fmt: skip
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    if (jid := auto_env(srv.app)) is not None:
+        print(f"[ui] GPU found: installing the matching PyTorch (job {jid})", file=sys.stderr)
     cfg = mcp_settings()
     if cfg.get("autostart"):
         try:
