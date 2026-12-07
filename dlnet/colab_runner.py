@@ -104,7 +104,7 @@ def main(trial_dir: str) -> int:
     def stop_requested(*_):
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, stop_requested)
+    previous = signal.signal(signal.SIGTERM, stop_requested)
     save()
     created, code = False, 1
     stop = threading.Event()
@@ -163,6 +163,9 @@ def main(trial_dir: str) -> int:
             say("session stopped" if c == 0 else f"could not stop the session {name}: {out.strip()[-200:]} "
                 "(stop it from the Lab page or `colab stop`: it still uses compute units)")  # fmt: skip
         save(stage="done", finished=time.time())
+        signal.signal(
+            signal.SIGTERM, previous
+        )  # in-process callers (tests, the CLI) get their handler back
 
 
 if __name__ == "__main__":  # pragma: no cover - the CLI calls main()
