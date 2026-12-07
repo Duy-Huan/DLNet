@@ -1,0 +1,26 @@
+# DLNet dashboard + MCP server in one container.
+#   podman compose up -d        (or: podman-compose up -d, docker compose up -d)
+#   dashboard  http://127.0.0.1:8766/      MCP server  http://127.0.0.1:8765/mcp
+# The image is the official one from the GitHub Container Registry; to use your own build, run
+# `podman build -t dlnet -f Containerfile .` and set DLNET_IMAGE=localhost/dlnet.
+# Ports are published on this computer's loopback only. DLNET_TOKEN (optional) sets the MCP token;
+# without it one is made once and kept in the volume (shown on the dashboard, AI page).
+services:
+  dlnet:
+    image: ${DLNET_IMAGE:-ghcr.io/duy-huan/dlnet:latest}
+    container_name: dlnet
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8766:8766"
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ${DLNET_WORKSPACE:-dlnet-work}:/workspace:Z
+    environment:
+      - DLNET_TOKEN=${DLNET_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8766/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+volumes:
+  dlnet-work:

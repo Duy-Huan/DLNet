@@ -11,20 +11,31 @@
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <nav class="nav" aria-label="main">
-    <a class="brand" href="#/runs">dlnet</a>
-    <a data-nav="runs" href="#/runs" data-i18n="nav.runs"></a>
-    <a data-nav="files" href="#/files" data-i18n="nav.files"></a>
-    <a data-nav="ai" href="#/ai" data-i18n="nav.ai"></a>
-  </nav>
-  <div class="tools">
-    <a id="ws-link" class="mono muted" href="#/workspace"></a>
-    <button id="lang" class="chip" type="button"></button>
-    <button id="theme" class="chip" type="button"></button>
-  </div>
-</header>
-<main id="view" tabindex="-1"></main>
+<div class="shell">
+  <aside class="side-nav">
+    <a class="brand" href="#/overview"><img src="/static/favicon.svg" alt="" width="22" height="22"><span>DLNet</span><span id="ver" class="ver mono"></span></a>
+    <nav class="nav" aria-label="main">
+      <a data-nav="overview" href="#/overview"><span class="ico" data-ico="overview"></span><span data-i18n="nav.overview"></span></a>
+      <a data-nav="runs" href="#/runs"><span class="ico" data-ico="runs"></span><span data-i18n="nav.runs"></span></a>
+      <a data-nav="models" href="#/models"><span class="ico" data-ico="models"></span><span data-i18n="nav.models"></span></a>
+      <a data-nav="jobs" href="#/jobs"><span class="ico" data-ico="jobs"></span><span data-i18n="nav.jobs"></span><span id="jobs-badge" class="badge" hidden></span></a>
+      <a data-nav="files" href="#/files"><span class="ico" data-ico="files"></span><span data-i18n="nav.files"></span></a>
+      <a data-nav="commands" href="#/commands"><span class="ico" data-ico="commands"></span><span data-i18n="nav.commands"></span></a>
+      <a data-nav="ai" href="#/ai"><span class="ico" data-ico="ai"></span><span data-i18n="nav.ai"></span><span id="mcp-dot" class="dot"></span></a>
+      <a data-nav="system" href="#/system"><span class="ico" data-ico="system"></span><span data-i18n="nav.system"></span></a>
+    </nav>
+    <div class="side-foot">
+      <a id="new-run" class="btn primary block" href="#/new" data-i18n="runs.new"></a>
+      <a id="ws-link" class="ws mono" href="#/workspace"></a>
+      <div class="row">
+        <button id="lang" class="chip" type="button"></button>
+        <button id="theme" class="chip" type="button"></button>
+      </div>
+    </div>
+  </aside>
+  <main id="view" tabindex="-1"></main>
+</div>
+<div id="modal" class="modal" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/static/app.js"></script>
 </body>

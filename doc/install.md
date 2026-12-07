@@ -139,26 +139,39 @@ Sau đó, đứng trong thư mục dữ liệu, gõ `dlnet-c design --data data.
 function dlnet-c { podman run --rm -v "${PWD}:/workspace" dlnet @args }
 ```
 
-### 4. Giao diện web và MCP server
+### 4. Dashboard và MCP server trong container
 
-Giao diện web (`dlnet ui`). Sau khi chạy, mở `http://127.0.0.1:8766/` trong trình duyệt; Ctrl+C để dừng.
-
-```bash
-podman run --rm -p 127.0.0.1:8766:8766 -v ./work:/workspace:Z dlnet ui --workspace /workspace
-```
-
-MCP server (`dlnet serve`) cho Claude Code / Codex / Antigravity. Token tự đặt, client gửi kèm:
+Lệnh mặc định của image là `dlnet ui --workspace /workspace --no-browser`: **dashboard và MCP server cùng chạy trong container**, MCP server tự bật khi dashboard mở (tắt được ở trang AI). Chỉ cần publish hai cổng:
 
 ```bash
-podman run --rm -p 127.0.0.1:8765:8765 -v ./work:/workspace:Z -e DLNET_TOKEN=<token> dlnet serve --host 0.0.0.0 --workspace /workspace
+podman run -d --name dlnet -p 127.0.0.1:8766:8766 -p 127.0.0.1:8765:8765 -v ./work:/workspace:Z dlnet
 ```
 
-Muốn chạy nền, thay `--rm` bằng `-d --name dlnet-ui`. Xem log bằng `podman logs dlnet-ui`, dừng bằng `podman stop dlnet-ui`.
+Mở `http://127.0.0.1:8766/`; trang **AI** hiện địa chỉ MCP server (`http://127.0.0.1:8765/mcp`), token, nhật ký, và lệnh để đăng ký với Claude Code / Codex / Antigravity chạy trên máy bạn. Xem log bằng `podman logs dlnet`, dừng bằng `podman stop dlnet`.
 
-Vì sao viết như vậy:
-- cổng bên ngoài phải **giống** cổng bên trong: muốn dùng 9000 thì viết `-p 127.0.0.1:9000:9000` cùng `ui --port 9000`. UI chỉ trả lời request ghi đúng `127.0.0.1` / `localhost` và cổng của nó, để chặn trang web lạ gọi vào;
-- trong image, UI nghe trên 0.0.0.0 (biến `DLNET_UI_BIND`, hoặc `dlnet ui --bind`) để cổng chuyển tiếp tới được. Luôn viết `127.0.0.1:` trước cổng để máy khác trong mạng không truy cập được;
-- `serve` trên 0.0.0.0 bắt buộc có token (`DLNET_TOKEN`), không có thì từ chối chạy.
+Bằng compose (`compose.yaml` ở gốc mã, dùng được với `podman compose` và `docker compose`):
+
+```bash
+podman compose up -d
+```
+
+Bằng systemd (Quadlet, chạy lại sau khi khởi động máy):
+
+```bash
+mkdir -p ~/.config/containers/systemd
+cp packaging/container/dlnet.container packaging/container/dlnet-work.volume ~/.config/containers/systemd/
+systemctl --user daemon-reload && systemctl --user start dlnet
+```
+
+Image chính thức được push cho mỗi bản phát hành lên `ghcr.io/duy-huan/dlnet:<phiên bản>` và `:latest` (linux/amd64 và linux/arm64), nên không cần build: `podman pull ghcr.io/duy-huan/dlnet:latest` rồi chạy như trên với tên image đó. Lần đầu GitHub tạo package ở chế độ riêng tư, chủ repo phải đặt **Public** một lần.
+
+Dữ liệu và trạng thái nằm trong thư mục gắn vào `/workspace` (dữ liệu, các lần chạy, job, và `jobs/dashboard.json` giữ token của MCP server, quyền 0600), nên **token giữ nguyên khi container khởi động lại**. Muốn tự đặt token: `-e DLNET_TOKEN=<token>`.
+
+Đặc điểm trong container:
+- cổng bên ngoài mặc định giống bên trong. Đổi cổng ngoài thì báo cho container: `-p 127.0.0.1:9000:8766 -e DLNET_UI_PUBLIC_PORT=9000` và `-p 127.0.0.1:9001:8765 -e DLNET_MCP_PUBLIC_PORT=9001`; dashboard dùng chúng để hiển thị địa chỉ đúng và nhận Host đúng. Dashboard chỉ trả lời Host `127.0.0.1` / `localhost`; muốn dùng từ máy khác thì mở SSH tunnel tới cổng đó, đừng publish ra mạng;
+- trong image, dashboard và MCP server nghe trên 0.0.0.0 để cổng chuyển tiếp tới được; luôn viết `127.0.0.1:` trước cổng publish. MCP server luôn có token;
+- dashboard không sửa được tệp cấu hình của Claude / Codex / Antigravity vì chúng nằm trên máy host. Thẻ client hiện lệnh để chép và chạy trên máy host (ví dụ `claude mcp add --transport http dlnet http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"`); trạng thái (đang kết nối / sẵn sàng) vẫn lấy từ hoạt động thật của server;
+- chỉ chạy MCP server riêng, không dashboard: `podman run --rm -p 127.0.0.1:8765:8765 -v ./work:/workspace:Z -e DLNET_TOKEN=<token> dlnet serve --host 0.0.0.0 --workspace /workspace`.
 
 ### 5. Cập nhật lên bản mới
 
@@ -194,7 +207,8 @@ Lệnh cuối xoá các image cũ không còn tên. Dữ liệu trong `work/` kh
 `python scripts/test_container.py` (cần Python 3 trên máy) build image rồi chạy thử như người dùng:
 - `--version` và `selfcheck`;
 - `design` → `train.py` → `predict.py` trên một thư mục gắn vào, kiểm tra file ghi ra thuộc về user;
-- `serve` và `ui` qua cổng publish.
+- lệnh mặc định: dashboard mở được, MCP server tự chạy trong container, token từ máy host gọi được `initialize` và `tools/call`, hoạt động hiện trên dashboard, token giữ nguyên sau khi container khởi động lại cùng volume;
+- `serve` và `ui` riêng qua cổng publish.
 
 Thêm `--engine docker` để dùng Docker. Job CI `container` chạy script này bằng Podman trên mỗi commit.
 

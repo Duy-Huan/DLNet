@@ -1,0 +1,22 @@
+# Podman Quadlet: DLNet (dashboard + MCP server) as a systemd service.
+#   rootless:  cp dlnet.container ~/.config/containers/systemd/ && systemctl --user daemon-reload
+#              systemctl --user start dlnet        (loginctl enable-linger $USER to keep it after logout)
+#   rootful:   cp dlnet.container /etc/containers/systemd/ && systemctl daemon-reload && systemctl start dlnet
+# Dashboard http://127.0.0.1:8766/ , MCP http://127.0.0.1:8765/mcp . Needs Podman 4.4 or newer.
+[Unit]
+Description=DLNet dashboard and MCP server
+After=network-online.target
+
+[Container]
+Image=ghcr.io/duy-huan/dlnet:latest
+ContainerName=dlnet
+PublishPort=127.0.0.1:8766:8766
+PublishPort=127.0.0.1:8765:8765
+Volume=dlnet-work.volume:/workspace:Z
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

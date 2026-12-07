@@ -33,6 +33,8 @@ Server in ra địa chỉ MCP (`http://<host>:8765/mcp`) và lệnh kết nối 
 
 ## 2. Kết nối client
 
+Cách dễ nhất: mở trang **AI** của dashboard (`dlnet ui`), bấm **Kết nối** ở thẻ client; DLNet ghi mục `dlnet` vào cấu hình của client đó (có bản sao lưu) và hiện trạng thái kết nối. Muốn tự làm tay thì theo các mục dưới. Antigravity 2.0: `~/.gemini/config/mcp_config.json`, mục `mcpServers.dlnet = {"serverUrl": ..., "headers": {"Authorization": "Bearer ..."}}` (bản cũ: `~/.gemini/antigravity/mcp_config.json`).
+
 Thay URL và token bằng của bạn. Với server chỉ chạy trên loopback không có token thì bỏ phần header.
 
 **Claude Code**
@@ -138,3 +140,7 @@ Viết theo đặc tả MCP, transport Streamable HTTP, hỗ trợ song song hai
 | Mới (không phiên) | 2026-07-28 | không bắt tay; mỗi yêu cầu mang phiên bản trong `_meta` và các header `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` (phải khớp thân yêu cầu, sai trả 400 `HeaderMismatch`); `server/discover` công bố phiên bản và năng lực; mọi kết quả có `resultType` |
 
 Phiên bản không hỗ trợ trả 400 kèm `UnsupportedProtocolVersionError` và danh sách phiên bản hỗ trợ. Chưa làm (đều là phần tùy chọn của đặc tả): luồng SSE nối lại được (`Last-Event-ID`), `subscriptions/listen` (danh sách tool không đổi khi server chạy), yêu cầu từ server về client (sampling, elicitation), OAuth.
+
+## 8. Theo dõi hoạt động: `GET /status`
+
+Server ghi lại client nào đã kết nối (tên từ `clientInfo`, hoặc User-Agent), các phiên đang mở (không in id phiên) và 200 lời gọi tool gần nhất (tool, client, số giây, thành công hay lỗi; không lưu tham số). `GET /status` (cần token như `/mcp`) trả về cùng job đang chạy, và là nguồn của trang AI trong dashboard. Dữ liệu chỉ nằm trong bộ nhớ, mất khi server dừng. Job do AI chạy ghi vào `jobs/` của workspace nên dashboard (và bất kỳ server nào dùng chung workspace) thấy được và lọc theo nguồn.

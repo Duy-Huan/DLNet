@@ -57,4 +57,5 @@ jobs:
     if: needs.promote.result == 'success'
     permissions:
       contents: write
+      packages: write  # job `image` of release.yml pushes ghcr.io/duy-huan/dlnet; a called workflow cannot exceed this
     uses: ./.github/workflows/release.yml

@@ -1,10 +1,14 @@
-# DLNet in a container (Podman or Docker), CPU.
+# DLNet in a container (Podman or Docker), CPU. The official image: the dashboard AND the MCP server.
 #
 #   podman build -t dlnet -f Containerfile .
+#   podman run -d --name dlnet -p 127.0.0.1:8766:8766 -p 127.0.0.1:8765:8765 \
+#       -v dlnet-work:/workspace:Z dlnet           # dashboard http://127.0.0.1:8766/, MCP http://127.0.0.1:8765/mcp
 #   podman run --rm -v ./work:/workspace:Z dlnet design --data data.csv --target y --budget 10m --out runs/a
-#   podman run --rm -p 127.0.0.1:8766:8766 -v ./work:/workspace:Z dlnet ui          # web UI
-#   podman run --rm -p 127.0.0.1:8765:8765 -v ./work:/workspace:Z -e DLNET_TOKEN=... \
-#       dlnet serve --host 0.0.0.0 --workspace /workspace                              # MCP server
+#
+# With no command the image runs `dlnet ui`, which starts the MCP server (`dlnet serve`) inside the
+# container and shows it, its token, its clients and its tool calls on the dashboard. Any other
+# command is the `dlnet` CLI. The token is made once and kept in the volume (or set it with
+# -e DLNET_TOKEN=...). Compose file: compose.yaml; systemd (Quadlet): packaging/container/.
 #
 # Rootless Podman maps root in the container to your own user, so the files written in
 # /workspace are yours. With Docker add --user "$(id -u):$(id -g)". Tested by
@@ -23,7 +27,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HOME=/home/dlnet \
-    DLNET_UI_BIND=0.0.0.0
+    DLNET_UI_BIND=0.0.0.0 \
+    DLNET_CONTAINER=1 \
+    DLNET_UI_STATE=/workspace/jobs/dashboard.json
 
 WORKDIR /opt/dlnet
 
@@ -47,4 +53,5 @@ VOLUME ["/workspace"]
 EXPOSE 8766 8765
 
 ENTRYPOINT ["dlnet"]
-CMD ["--help"]
+# the dashboard on 8766 (it starts the MCP server on 8765); any command after the image name replaces this
+CMD ["ui", "--workspace", "/workspace", "--no-browser"]

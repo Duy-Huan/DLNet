@@ -103,3 +103,40 @@ jobs:
             --target "${{ needs.plan.outputs.sha }}" \
             --title "DLNet v${V}" \
             --notes-file notes.md
+
+  # Anh container chinh thuc (dashboard + MCP server) cho linux/amd64 va linux/arm64 (Apple Silicon,
+  # Windows tren ARM), day len GitHub Container Registry sau khi tag da tao. Gia tri cuoi cung do CI job
+  # `container` (ci.yml) da thu: build Containerfile nay va dung that bang Podman.
+  # Lan dau: vao trang package cua ghcr.io/duy-huan/dlnet va dat Visibility = Public de ai cung pull duoc.
+  image:
+    name: image (ghcr.io)
+    needs: [plan, release]
+    if: needs.plan.outputs.released == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      IMAGE: ghcr.io/duy-huan/dlnet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.plan.outputs.version }}
+      - name: Podman va qemu (build cho arm64 tren runner amd64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman qemu-user-static
+          podman --version
+      - name: Build da kien truc
+        run: |
+          podman build --platform linux/amd64,linux/arm64 --manifest "localhost/dlnet:${V}" -f Containerfile .
+      - name: Day len ghcr.io (phien ban va latest)
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
+          podman manifest push --all "localhost/dlnet:${V}" "docker://${IMAGE}:${V}"
+          podman manifest push --all "localhost/dlnet:${V}" "docker://${IMAGE}:latest"

@@ -40,6 +40,30 @@ WRITE_LIMIT = 5_000_000  # bytes a tool call may write (bigger files: HTTP uploa
 FINAL = ("succeeded", "failed", "cancelled", "lost")
 
 
+def pid_alive(pid) -> bool:
+    """Whether a process with this id runs (without touching it)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name != "posix":  # pragma: no cover - Windows (coverage is measured on Linux)
+        import ctypes
+
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # alive, owned by another user
+        return True
+    return True
+
+
 class ServiceError(ValueError):
     """A problem the caller can fix (bad path, unknown job, ...): reported as a tool error."""
 
@@ -170,7 +194,7 @@ class Workspace:
 
 class Job:
     FIELDS = ("id", "kind", "title", "status", "argv", "cwd", "out", "created", "started", "finished",
-              "returncode", "error", "extra")  # fmt: skip
+              "returncode", "error", "extra", "owner", "pid")  # fmt: skip
 
     def __init__(self, **kw):
         self.id = kw.get("id") or f"job-{time.strftime('%m%d%H%M%S')}-{secrets.token_hex(3)}"
@@ -181,6 +205,8 @@ class Job:
         self.started, self.finished = kw.get("started"), kw.get("finished")
         self.returncode, self.error = kw.get("returncode"), kw.get("error")
         self.extra = kw.get("extra") or {}
+        self.owner = kw.get("owner", os.getpid())  # the server process that runs the job
+        self.pid = kw.get("pid")  # the job's own process while it runs
         self.proc: subprocess.Popen | None = None
         self.done = threading.Event()
         self.cancel_requested = False
@@ -193,7 +219,9 @@ class Job:
 
 class Jobs:
     """A queue of subprocess jobs with `max_jobs` workers; state survives a restart of the server
-    (a job that was running when the server stopped is reported as `lost`)."""
+    (a job that was running when the server stopped is reported as `lost`). Several servers may
+    share one workspace (`dlnet ui` and the `dlnet serve` it started): a job still owned by
+    another live process is left to it, untouched (see `on_disk` for a view of every job)."""
 
     def __init__(self, ws: Workspace, max_jobs: int = 1, env: dict | None = None):
         self.ws, self.dir = ws, ws.root / "jobs"
@@ -205,6 +233,8 @@ class Jobs:
         for f in sorted(self.dir.glob("*.json")):
             with contextlib.suppress(ValueError, KeyError, OSError):
                 j = Job(**json.loads(f.read_text()))
+                if j.status not in FINAL and j.owner != os.getpid() and pid_alive(j.owner):
+                    continue  # running in another server
                 if j.status not in FINAL:
                     j.status, j.error = (
                         "lost",
@@ -253,6 +283,9 @@ class Jobs:
                         "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}  # fmt: skip
                     j.proc = subprocess.Popen(j.argv, cwd=j.cwd, stdout=log, stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL, env=env, **kw)  # fmt: skip
+                    with self.lock:
+                        j.pid = j.proc.pid
+                        self._save(j)
                     if j.cancel_requested:  # cancelled between the status change and the start
                         self._kill(j)
                     code = j.proc.wait()
@@ -334,6 +367,25 @@ class Jobs:
     def listing(self, limit: int = 30) -> list[dict]:
         js = sorted(self.jobs.values(), key=lambda j: -j.created)[: max(1, int(limit))]
         return [self.describe(j, 0) for j in js]
+
+    def on_disk(self, limit: int = 200) -> list[dict]:
+        """Every job of the workspace, also those of other servers on it, newest first: what the
+        `dlnet ui` dashboard lists. A job left unfinished by a process that is gone is `lost`."""
+        out = {}
+        for f in self.dir.glob("*.json"):
+            with contextlib.suppress(ValueError, KeyError, OSError, TypeError):
+                d = json.loads(f.read_text())
+                out[d["id"]] = Job(**d)
+        out.update(self.jobs)
+        rows = []
+        for j in sorted(out.values(), key=lambda j: -j.created)[: max(1, int(limit))]:
+            d = self.describe(j, 0)
+            if j.status not in FINAL and j.id not in self.jobs and not pid_alive(j.owner):
+                d["status"] = "lost"
+            d.update(created=j.created, started=j.started, finished=j.finished, argv=j.argv,
+                     owner=j.owner, local=j.id in self.jobs)  # fmt: skip
+            rows.append(d)
+        return rows
 
     def shutdown(self) -> None:
         for j in list(self.jobs.values()):
