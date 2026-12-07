@@ -928,3 +928,14 @@ def test_browse_hides_dot_folders(ui, tmp_path):
     st, b = _req(port, "GET", f"/api/browse?path={tmp_path}", headers=_tok(srv))
     names = [d["name"] for d in b["dirs"]]
     assert st == 200 and "shown" in names and ".hidden" not in names
+
+
+def test_a_library_exit_with_a_message_is_an_error_reply_not_a_dropped_connection(ui, tmp_path):
+    srv, port = ui
+    (tmp_path / "w").mkdir(exist_ok=True)
+    data = srv.app.ws.root / "data" / "plain.csv"
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text("a,b\n1,2\n3,4\n")
+    # profiling a CSV without a target raises SystemExit("... needs --target ...") inside the library
+    st, r = _req(port, "POST", "/api/tool/dlnet_profile", {"data": "data/plain.csv"}, _tok(srv))
+    assert st == 400 and "--target" in r["error"] and r["ok"] is False

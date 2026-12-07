@@ -6,6 +6,9 @@ Quy tắc: mọi thay đổi người dùng nhìn thấy được phải thêm m
 
 ## [Unreleased]
 
+- **Sửa lỗi dashboard** (tìm bằng Playwright, duyệt mọi trang ở desktop và 390 px, sáng/tối, EN/VI, rồi bấm thử các nút): lỗi từ thư viện dạng `SystemExit` (vd. CSV thiếu `--target`) làm server ngắt kết nối không trả lời, nay trả lỗi 400 có thông báo; trang Chạy mới có ô chọn **cột target** cho CSV (trước đó không ước lượng hay chạy được dữ liệu bảng); nút Huấn luyện của trang Mô hình có hộp thoại (cột target, ground truth cho HSI, epoch, seed, thiết bị) thay vì chạy thiếu tham số; các ô Params / FLOPs / Val / Test của trang Mô hình hết hiện "—".
+- **Image container**: tách job đẩy image thành `image.yml` (gọi từ release, chạy tay được cho một bản đã có tag) và sửa gói qemu theo tên mới của Ubuntu; `promote.yml` cấp thêm `packages: write` (thiếu thì workflow không khởi động được).
+
 ## [2.2.0] - 2026-12-07
 
 - **Dashboard `dlnet ui` làm lại** (xem `doc/ui.md`): thanh điều hướng với Tổng quan, Lần chạy, Mô hình, Job, Tệp, Lệnh, AI, Hệ thống.
