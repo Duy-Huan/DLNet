@@ -73,7 +73,8 @@ def ranking_text(rows: list[dict]) -> str:
     for g in rows:
         hp = " ".join(
             f"{k}={v:g}" if isinstance(v, (int, float)) else f"{k}={v}"
-            for k, v in sorted(g["hparams"].items()) if k != "target"
+            for k, v in sorted(g["hparams"].items())
+            if k != "target"
         )
         out.append(f"{g['rank']:>2}  {g['package'][-34:]:<34} {hp[:34]:<34} {g['n']:>2} {_f(g['mean']):>8} {_f(g['std']):>7} {_f(g['p_adj']):>8}  {g['verdict']}")  # fmt: skip
     return "\n".join(out)
