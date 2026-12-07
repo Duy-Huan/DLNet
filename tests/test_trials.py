@@ -436,3 +436,15 @@ def test_several_gpus_spread_the_trainings(tr, monkeypatch):
     t.start(pkg, "data/t.csv", {"target": "y", "epochs": 1, "device": "auto"})
     tid = max(p.name for p in (t.ws.root / "trials").iterdir())
     assert t.get(tid)["hparams"]["device"] == "cuda:0"
+
+
+def test_a_package_from_before_lr_wd_batch_is_refused_clearly(tr):
+    t, pkg = tr
+    train = t.ws.path(pkg) / "train.py"
+    keep = train.read_text()
+    train.write_text(keep.replace("--lr", "--learning-rate-old"))
+    try:
+        with pytest.raises(ServiceError, match="older DLNet: its train.py has no --lr"):
+            t.start(pkg, "data/t.csv", {"target": "y", "lr": 0.01})
+    finally:
+        train.write_text(keep)

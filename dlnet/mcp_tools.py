@@ -224,6 +224,24 @@ TOOLS = [
          {"trial": S, "action": {**S, "enum": ["cancel", "resume", "clone", "promote", "delete"]},
           "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
           "lr": {"type": "number"}, "wd": {"type": "number"}, "batch": I}, ["trial", "action"], RW),
+    tool("dlnet_sweep", "Hyperparameter sweep of designed networks",
+         "Try many hyperparameter values for one or several packages (the Top-K of a run) and rank them. "
+         "`action`: plan (the trials a sweep would make), start (runs in the server; poll with show), list, "
+         "show (progress + ranking), rank, cancel, promote (best configuration -> package best_hparams.json "
+         "and its weights), delete. Ranking = mean over seeds, paired t-test against the best, Holm "
+         "correction; one seed is 'not tested'. `space` like \"lr=0.001,0.003 wd=0.01\" (names: lr, wd, batch, "
+         "epochs, seed, amp); empty: the searched lr x0.5/x1/x2. `backends` local and/or colab run in "
+         "parallel; colab spends compute units: the estimate is checked against the balance first.",
+         {"action": {**S, "enum": ["plan", "start", "list", "show", "rank", "cancel", "promote", "delete"],
+                     "default": "list"},
+          "sweep": {**S, "description": "sweep id sw-YYMMDD-HHMMSS-xxxx (show, rank, cancel, promote, delete)"},
+          "packages": {"type": "array", "items": S, "description": "package folders (plan, start)"},
+          "data": S, "target": S, "epochs": I, "space": S,
+          "mode": {**S, "enum": ["grid", "random"], "default": "grid"}, "n": {**I, "default": 8},
+          "seeds": {**I, "default": 1},
+          "backends": {"type": "array", "items": {**S, "enum": ["local", "colab"]}, "default": ["local"]},
+          "gpu": S, "hours_each": {"type": "number", "default": 0.25}, "local_slots": {**I, "default": 1},
+          "promote_best": B}, [], RW),
     tool("dlnet_predict", "Predict with a trained baseline",
          "Run the package's predict.py on new data (same columns / shape as the training data, labels not "
          "needed) and write the predictions (.npy, or .csv). Background job.",
@@ -308,6 +326,7 @@ class Service:
         self._ws: service.Workspace | None = None
         self._jobs: service.Jobs | None = None
         self._trials = None
+        self._sweeps = None
         self._colab = None
         self._lock = threading.Lock()  # workspace / jobs creation
         self._torch = threading.Lock()  # one in-process torch tool at a time
@@ -348,6 +367,16 @@ class Service:
             if self._trials is None:
                 self._trials = Trials(ws, jobs, colab)
             return self._trials
+
+    @property
+    def sweeps(self):
+        from .sweep import Sweeps
+
+        tr = self.trials
+        with self._lock:
+            if self._sweeps is None:
+                self._sweeps = Sweeps(tr)
+            return self._sweeps
 
     def close(self) -> None:
         if self._colab is not None:
@@ -821,6 +850,36 @@ class Service:
 
         data = self.trials.compare(list(a["trials"]))
         return {**data, "markdown": report.compare_markdown(data)}
+
+    def tool_sweep(self, a, progress, cancelled):
+        act, sw = a.get("action", "list"), self.sweeps
+        if act in ("plan", "start"):
+            base = {k: a[k] for k in ("target", "epochs") if a.get(k) not in (None, "")}
+            pk = a.get("packages") or []
+            if act == "plan":
+                items = sw.plan(
+                    pk,
+                    a.get("space"),
+                    a.get("mode", "grid"),
+                    int(a.get("n", 8)),
+                    int(a.get("seeds", 1)),
+                    base,
+                )
+                return {"trials": items, "count": len(items)}
+            if not a.get("data"):
+                raise ServiceError("start needs `data`")
+            return sw.start(pk, a["data"], a.get("space"), a.get("mode", "grid"), int(a.get("n", 8)),
+                            int(a.get("seeds", 1)), base, a.get("backends") or ["local"], a.get("gpu") or "T4",
+                            float(a.get("hours_each", 0.25)), int(a.get("local_slots", 1)),
+                            bool(a.get("promote_best")))  # fmt: skip
+        if act == "list":
+            return {"sweeps": sw.listing()}
+        if not a.get("sweep"):
+            raise ServiceError(f"{act} needs `sweep`")
+        sid = a["sweep"]
+        return {"show": lambda: sw.get(sid), "rank": lambda: {"ranking": sw.get(sid)["ranking"]},
+                "cancel": lambda: sw.cancel(sid), "promote": lambda: sw.promote(sid),
+                "delete": lambda: sw.delete(sid)}[act]()  # fmt: skip
 
     def tool_trial_control(self, a, progress, cancelled):
         act, tid = a["action"], a["trial"]

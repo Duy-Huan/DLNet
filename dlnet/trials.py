@@ -132,10 +132,27 @@ class Trials:
                 f"{self.ws.rel(pkg)} is not a trainable package (config.yaml and train.py)"
             )
         data_path = self.ws.path(data, must_exist=True)
-        hp = {k: v for k, v in (hparams or {}).items() if v not in (None, "")}
+        best = (
+            _read(pkg / "best_hparams.json") or {}
+        )  # written by a promoted sweep: the defaults of this package
+        hp = {
+            k: v
+            for k, v in {**(best.get("hparams") or {}), **(hparams or {})}.items()
+            if v not in (None, "")
+        }
         unknown = sorted(set(hp) - set(FLAGS))
         if unknown:
             raise ServiceError(f"unknown hyperparameter(s) {unknown}; use {sorted(FLAGS)}")
+        old = [
+            f
+            for f in ("lr", "wd", "batch")
+            if f in hp and f"--{f}" not in (pkg / "train.py").read_text(encoding="utf-8")
+        ]
+        if old:
+            raise ServiceError(
+                f"{self.ws.rel(pkg)} was exported by an older DLNet: its train.py has no --{', --'.join(old)}. "
+                "Run the design again to get a package with them, or leave these out"
+            )
         if hp.get("gt"):
             hp["gt"] = self.ws.rel(self.ws.path(hp["gt"], must_exist=True))
         if backend == "colab":
@@ -175,6 +192,13 @@ class Trials:
             self._save(d, t)
             raise
         return self.get(tid)
+
+    def searched_of(self, package: str) -> dict:
+        """lr / wd / batch the design searched for a package (config.yaml)."""
+        arch = (_read(self.ws.path(package, must_exist=True) / "config.yaml") or {}).get(
+            "arch"
+        ) or {}
+        return {k: arch.get(k) for k in ("lr", "wd", "batch")}
 
     def _colab_gate(self, options: dict) -> dict:
         """Check that a Colab session may be started now and name it; the data will leave this computer."""

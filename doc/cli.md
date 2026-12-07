@@ -126,6 +126,30 @@ real trainings of designed networks: start, follow, compare, report (trials/<id>
 | `--offset` |  | `0` | curve: start at this byte of metrics.jsonl |
 | `--no-promote` |  |  | train: keep the weights in the trial only (default: also copy them into the package) |
 
+## `dlnet sweep`
+
+hyperparameter sweep of designed networks over this machine and Google Colab, ranked with a paired test + Holm (sweeps/<id>/ of the workspace)
+
+| Tùy chọn | Bắt buộc | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `action` | có |  | what to do (một trong: plan, run, list, show, rank, cancel, promote, delete) |
+| `ids` |  |  | the sweep id (sw-YYMMDD-HHMMSS-xxxx, see `dlnet sweep list`) |
+| `--workspace` |  | `.` | the workspace folder (default: here) |
+| `--json` |  |  | print JSON (for scripts and AI) |
+| `--package` |  |  | plan/run: a package folder (repeat for the Top-K) |
+| `--data` |  |  | run: the data file of the workspace |
+| `--space` |  |  | plan/run: values to try, e.g. "lr=0.001,0.003 wd=0.01,0.05" (names: lr, wd, batch, epochs, seed, amp, target) |
+| `--mode` |  | `grid` | grid: every combination; random: --n picks (một trong: grid, random) |
+| `--n` |  | `8` | random: how many configurations |
+| `--seeds` |  | `1` | repeat every configuration with this many seeds (mean +- std, paired test) |
+| `--target` |  |  | run: target column of a CSV |
+| `--epochs` |  |  | run: epochs of every trial (default: the design's) |
+| `--backends` |  | `local` | run: local, colab or local,colab (they run in parallel) |
+| `--gpu` |  | `T4` | run on colab: T4 \| L4 \| G4 \| H100 \| A100 \| cpu |
+| `--hours-each` |  | `0.25` | run on colab: expected hours per trial (for the cost estimate) |
+| `--local-slots` |  | `1` | run: trainings at the same time on this machine |
+| `--promote-best` |  |  | run: when done, write the best configuration into its package |
+
 ## `dlnet env`
 
 scan this machine's GPU and install the PyTorch build that fits it (into DLNET_ENV_DIR; in the container /workspace/.env)

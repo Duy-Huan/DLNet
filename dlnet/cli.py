@@ -863,9 +863,10 @@ def build_parser() -> argparse.ArgumentParser:
     from . import mcp_http
 
     mcp_http.add_parser(sub)
-    from . import colab_cli, env_cli, trials_cli
+    from . import colab_cli, env_cli, sweep_cli, trials_cli
 
     trials_cli.add_parser(sub)
+    sweep_cli.add_parser(sub)
     env_cli.add_parser(sub)
     colab_cli.add_parser(sub)
     from . import ui_server
@@ -935,7 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    from . import colab_cli, env_cli, gan_run, trials_cli, ui_server, unfold_run
+    from . import colab_cli, env_cli, gan_run, sweep_cli, trials_cli, ui_server, unfold_run
 
     args = build_parser().parse_args(argv)
     if args.cmd == "paper":
@@ -977,6 +978,8 @@ def main(argv=None) -> int:
         return mcp_http.run(args)
     if args.cmd == "trials":
         return trials_cli.run(args)
+    if args.cmd == "sweep":
+        return sweep_cli.run(args)
     if args.cmd == "env":
         return env_cli.run(args)
     if args.cmd == "colab":
