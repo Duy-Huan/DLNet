@@ -583,7 +583,10 @@ def test_container_mode_listens_wide_and_leaves_client_files_alone(ui, container
     monkeypatch.setattr(ui_server.subprocess, "Popen", popen)
     monkeypatch.setattr(ui_server.urllib.request, "urlopen", lambda *a, **k: type("R", (), {"read": lambda s: b"{}"})())
     m = ui_server.McpProcess()
-    out = m.start(srv.app.ws.root, {"port": 8765, "lan": False})
+    with socket.socket() as sk:  # a free port: another test's server may still hold 8765
+        sk.bind(("127.0.0.1", 0))
+        free = sk.getsockname()[1]
+    out = m.start(srv.app.ws.root, {"port": free, "lan": False})
     assert seen["argv"][seen["argv"].index("--host") + 1] == "0.0.0.0" and "--allow-host" not in seen["argv"]
     assert out["running"] and out["token"]  # a token is always set when listening beyond loopback
     # the clients' files belong to the host: nothing is read or written, the state comes from the activity
