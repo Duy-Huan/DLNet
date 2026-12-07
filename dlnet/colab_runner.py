@@ -154,6 +154,9 @@ def main(trial_dir: str) -> int:
         say("stopped")
         return 130
     finally:
+        signal.signal(
+            signal.SIGTERM, signal.SIG_IGN
+        )  # a second stop request must not cut the session stop short
         stop.set()
         if created:
             c, out = colab.run(["stop", "-s", name], 120)

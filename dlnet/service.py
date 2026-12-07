@@ -351,7 +351,12 @@ class Jobs:
                 j.done.set()
                 return j
         self._kill(j)
-        if not j.done.wait(10) and j.proc is not None and j.proc.poll() is None:
+        # a Colab driver needs time to stop its remote session before it may be killed
+        if (
+            not j.done.wait(120 if j.kind == "colab" else 10)
+            and j.proc is not None
+            and j.proc.poll() is None
+        ):
             with contextlib.suppress(OSError, ProcessLookupError):
                 if os.name == "posix":
                     os.killpg(j.proc.pid, signal.SIGKILL)
