@@ -328,3 +328,40 @@ def test_train_full_keeps_the_best_validation_checkpoint():
     assert tr.evaluate("va")["score"] == pytest.approx(
         best
     )  # the restored weights give the best score
+
+
+def test_tracked_training_writes_metrics_checkpoint_and_resumes(tmp_path, monkeypatch):
+    """DLNET_TRACK: one metrics row per epoch and last.pt; DLNET_RESUME continues from the checkpoint
+    (in-process, so the tracking code of dlnet/core.py is measured, not only the copies in packages)."""
+    import json
+
+    from dlnet import core
+    from dlnet.zoo import families
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(120, 5)).astype("float32")
+    d = core.prepare(X, (X[:, 0] > 0).astype(int), "classification", seed=0)
+    cfg = families.complete(
+        {"family": "mlp", "width": 8, "depth": 1, "dropout": 0.0}, "tabular", (5,), 2
+    )
+    monkeypatch.setenv("DLNET_TRACK", str(tmp_path / "t"))
+    monkeypatch.setenv("DLNET_CKPT_EVERY", "2")
+    core.train_full(families.tabular_model(cfg, 5, 2), d, 3e-3, 1e-4, 32, 3)
+    rows = [json.loads(x) for x in (tmp_path / "t" / "metrics.jsonl").read_text().splitlines()]
+    assert [r["epoch"] for r in rows] == [1, 2, 3] and (tmp_path / "t" / "last.pt").exists()
+    monkeypatch.setenv("DLNET_RESUME", "1")
+    tr, _ = core.train_full(families.tabular_model(cfg, 5, 2), d, 3e-3, 1e-4, 32, 5)
+    rows = [json.loads(x) for x in (tmp_path / "t" / "metrics.jsonl").read_text().splitlines()]
+    assert [r["epoch"] for r in rows][-2:] == [4, 5] and len(tr.history) == 5
+    core.report_final(tr)
+    assert json.loads((tmp_path / "t" / "metrics.jsonl").read_text().splitlines()[-1])["final"]
+
+
+def test_json_safe_handles_nan_numpy_scalars_and_nesting():
+    from dlnet import core
+
+    got = core._json_safe(
+        {"a": [float("nan"), np.float32(1.5), (np.int64(2), "x")], "b": float("inf")}
+    )
+    assert got == {"a": [None, 1.5, [2, "x"]], "b": None}
+    assert core._json_safe(3) == 3

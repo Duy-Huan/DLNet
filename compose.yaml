@@ -15,8 +15,17 @@ services:
       - "127.0.0.1:8765:8765"
     volumes:
       - ${DLNET_WORKSPACE:-dlnet-work}:/workspace:Z
+      # the Google Colab login (Lab page), apart from the workspace so a shared workspace never carries it
+      - dlnet-colab:/colab:Z
     environment:
       - DLNET_TOKEN=${DLNET_TOKEN:-}
+    # GPU (NVIDIA): uncomment ONE of the two. The container then scans the GPU and installs the matching
+    # PyTorch into /workspace/.env on its first start (Jobs page shows it; DLNET_AUTO_ENV=0 turns it off).
+    #   Podman (CDI, after `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`):
+    # devices:
+    #   - nvidia.com/gpu=all
+    #   Docker (NVIDIA Container Toolkit):
+    # gpus: all
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8766/', timeout=5)"]
       interval: 30s
@@ -24,3 +33,4 @@ services:
       retries: 3
 volumes:
   dlnet-work:
+  dlnet-colab:

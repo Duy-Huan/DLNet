@@ -10,6 +10,10 @@
 # command is the `dlnet` CLI. The token is made once and kept in the volume (or set it with
 # -e DLNET_TOKEN=...). Compose file: compose.yaml; systemd (Quadlet): packaging/container/.
 #
+# GPU: add `--device nvidia.com/gpu=all` (Podman + CDI) or `--gpus all` (Docker). On the first start with a GPU
+# the dashboard scans it and installs the matching PyTorch into /workspace/.env (a volume, so once);
+# `dlnet env status` shows the result, DLNET_AUTO_ENV=0 turns it off.
+#
 # Rootless Podman maps root in the container to your own user, so the files written in
 # /workspace are yours. With Docker add --user "$(id -u):$(id -g)". Tested by
 # scripts/test_container.py (CI job "container"). Details: doc/install.md.
@@ -29,6 +33,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/dlnet \
     DLNET_UI_BIND=0.0.0.0 \
     DLNET_CONTAINER=1 \
+    DLNET_COLAB_DIR=/colab \
     DLNET_UI_STATE=/workspace/jobs/dashboard.json
 
 WORKDIR /opt/dlnet
@@ -38,17 +43,21 @@ WORKDIR /opt/dlnet
 COPY requirements.txt ./
 RUN pip install "torch==2.15.0" --index-url "${TORCH_INDEX}" \
  && pip install -r requirements.txt
+# Google Colab as a training machine (Lab page): the `colab` program; keyrings.alt keeps its login in a file
+# (no desktop keyring in a container). The login lives in its own volume, /colab (mode 0700).
+RUN pip install google-colab-cli keyrings.alt
 
 COPY pyproject.toml README.md ./
 COPY dlnet ./dlnet
 RUN pip install --no-deps . \
  && rm -rf build ./*.egg-info \
- && mkdir -p /workspace "${HOME}" \
+ && mkdir -p /workspace /colab "${HOME}" \
  && chmod 1777 /workspace "${HOME}" \
+ && chmod 1777 /colab \
  && dlnet --version
 
 WORKDIR /workspace
-VOLUME ["/workspace"]
+VOLUME ["/workspace", "/colab"]
 # 8766: dlnet ui, 8765: dlnet serve
 EXPOSE 8766 8765
 

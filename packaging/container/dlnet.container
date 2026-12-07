@@ -13,7 +13,12 @@ ContainerName=dlnet
 PublishPort=127.0.0.1:8766:8766
 PublishPort=127.0.0.1:8765:8765
 Volume=dlnet-work.volume:/workspace:Z
+# the Google Colab login (Lab page) lives in its own volume
+Volume=dlnet-colab.volume:/colab:Z
 AutoUpdate=registry
+# GPU (NVIDIA, CDI; run `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml` once): remove the # below.
+# The container then scans the GPU and installs the matching PyTorch into the volume on its first start.
+#AddDevice=nvidia.com/gpu=all
 
 [Service]
 Restart=on-failure

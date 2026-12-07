@@ -40,7 +40,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, cli_schema, mcp_clients, mcp_tools, service
+from . import __version__, cli_schema, envsetup, mcp_clients, mcp_tools, service
 
 STATIC = Path(__file__).resolve().parent / "ui"
 UPLOAD_LIMIT = 8 * 1024**3
@@ -447,6 +447,31 @@ class App:
                                  title="dlnet " + " ".join(line)[:160])  # fmt: skip
         return {"job_id": j.id, "argv": ["dlnet", *line]}
 
+    def colab_api(self, method: str, sub: str, q: dict, body: dict) -> dict:
+        """The Colab card of the Lab page: status and usage, login (URL, then the pasted code), settings, stop."""
+        c = self.svc.colab
+        if sub in ("", "/"):
+            c.start_polling()  # the balance history grows while the Lab page is used
+            return c.summary(fresh=q.get("refresh") == "1")
+        if sub == "/estimate":
+            return c.estimate(int(q.get("trials") or 1), float(q.get("hours") or 1.0))
+        if method != "POST":
+            raise KeyError(sub)
+        if sub == "/login":
+            return c.login.start()
+        if sub == "/login/code":
+            return c.login.submit(str(body.get("code") or ""))
+        if sub == "/login/cancel":
+            c.login.cancel()
+            return c.login.snapshot()
+        if sub == "/logout":
+            return c.logout()
+        if sub == "/stop":
+            return c.stop_session(str(body.get("name") or ""))
+        if sub == "/settings":
+            return c.set_settings(body)
+        raise KeyError(sub)
+
     def models(self) -> list[dict]:
         """Every network a design run proposed (one row per Top-K package), best first per run."""
         rows = []
@@ -794,9 +819,19 @@ class Handler(BaseHTTPRequestHandler):
                 )
             if path.startswith("/api/tool/") and method == "POST":
                 name = path[len("/api/tool/") :]
-                if name in ("dlnet_design", "dlnet_plan", "dlnet_job", "dlnet_paper"):
+                if name in (
+                    "dlnet_design",
+                    "dlnet_plan",
+                    "dlnet_job",
+                    "dlnet_paper",
+                    "dlnet_train",
+                ):
                     body.setdefault("wait", 0)  # the page polls; a request never blocks
                 return self._send(200, {"ok": True, "result": app.svc.call(name, body)})
+            if path.startswith("/api/lab/colab"):
+                return self._send(
+                    200, app.colab_api(method, path[len("/api/lab/colab") :], q, body)
+                )
             if path == "/api/tools":
                 return self._send(
                     200,
@@ -857,6 +892,19 @@ def add_parser(sub):
     return p
 
 
+def auto_env(app: App) -> str | None:
+    """In the container, a GPU on the host with no matching torch yet starts `dlnet env setup --auto` as a
+    job (visible on the Jobs page). Off with DLNET_AUTO_ENV=0. Returns the job id."""
+    if not os.environ.get("DLNET_CONTAINER") or os.environ.get("DLNET_AUTO_ENV") == "0":
+        return None
+    if (envsetup.env_dir() / envsetup.MARKER).exists():
+        return None
+    sc = envsetup.scan()
+    if not sc["gpus"] or not envsetup.plan(sc)["gpu_wheel"]:
+        return None
+    return app.command("env", {"action": "setup", "auto": True})["job_id"]
+
+
 def run(args) -> int:
     recent = load_state().get("recent") or []
     ws = args.workspace or next((p for p in recent if Path(p).is_dir()), None) or "dlnet-workspace"
@@ -867,6 +915,8 @@ def run(args) -> int:
               file=sys.stderr)  # fmt: skip
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    if (jid := auto_env(srv.app)) is not None:  # pragma: no cover - needs a container with a GPU
+        print(f"[ui] GPU found: installing the matching PyTorch (job {jid})", file=sys.stderr)
     cfg = mcp_settings()
     if cfg.get("autostart"):
         try:

@@ -29,7 +29,7 @@ import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import service
+from . import envsetup, service, trials
 from .service import ServiceError
 
 BUDGET = re.compile(r"^(\d+(?:\.\d+)?)(s|m|h|ep)$")
@@ -170,9 +170,78 @@ TOOLS = [
          {"package": {**S, "description": "package folder"}}, ["package"]),
     tool("dlnet_train", "Train a baseline in full",
          "Run the package's own train.py (the full recipe) on a dataset and report validation and test metrics; "
-         "the weights (model.pt) and preprocess.json are saved in the package. Background job, like dlnet_design.",
+         "the weights (model.pt) and preprocess.json are saved in the package. Every training is recorded as a "
+         "trial (see dlnet_trials: hyperparameters, one metrics row per epoch, report). Background job, like "
+         "dlnet_design.",
          {"package": S, **{k: DATA_ARGS[k] for k in ("data", "target", "x_key", "y_key", "gt", "cube_key", "gt_key")},
-          "epochs": I, "seed": I, "device": S, "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
+          "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
+          "lr": {"type": "number", "description": "learning rate (default: the one the design searched)"},
+          "wd": {"type": "number", "description": "weight decay"}, "batch": {**I, "description": "batch size"},
+          "backend": {**S, "enum": ["local", "colab"], "default": "local",
+                      "description": "colab trains on a Google Colab machine (needs a login; the data is uploaded "
+                      "to Google and compute units are spent): see dlnet_colab_usage first"},
+          "gpu": {**S, "description": "colab only: T4 | L4 | G4 | H100 | A100 | cpu (default T4)"},
+          "promote": {"type": "boolean", "default": True, "description": "also copy the weights into the package "
+                      "(so dlnet_predict uses them); false keeps them in the trial only"},
+          "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
+    tool("dlnet_env", "GPU and PyTorch build of this machine",
+         "What accelerators the machine has (NVIDIA GPUs with memory and driver, the highest CUDA the driver "
+         "runs, ROCm, Apple MPS), the PyTorch wheel that fits them and why, and the torch a fresh Python gets "
+         "now. `action` scan | plan | status. Installing the build is `dlnet env setup` (CLI or the "
+         "dashboard), not a tool: it downloads gigabytes.",
+         {"action": {**S, "enum": ["scan", "plan", "status"], "default": "status"}}),
+    tool("dlnet_colab_usage", "Google Colab compute units and sessions",
+         "Whether the colab program is installed and logged in, the compute-unit balance, the usage rate per "
+         "hour, the hours left at that rate, the sessions running on the account (GPU, shape, status), the "
+         "alerts against the user's thresholds and the balance history. Read this before starting a trial "
+         "or sweep with backend colab; `estimate_hours` and `estimate_trials` add the expected cost of a batch.",
+         {"refresh": {**B, "default": False}, "estimate_trials": I, "estimate_hours": {"type": "number"}}),
+    tool("dlnet_trials", "List training trials",
+         "The trials (real trainings of designed networks) of this workspace, newest first: id, status, network, "
+         "data, hyperparameters, epochs done, best validation score, final scores, time. Filter by status "
+         "(queued | running | succeeded | failed | cancelled | lost) or package.",
+         {"status": S, "package": S, "limit": {**I, "default": 50}}),
+    tool("dlnet_trial", "One training trial",
+         "Everything about a trial: hyperparameters (used and searched by the design), state, device, the last "
+         "epochs of metrics, final scores, files.",
+         {"trial": {**S, "description": "trial id, tr-YYMMDD-HHMMSS-xxxx"}}, ["trial"]),
+    tool("dlnet_trial_curve", "Per-epoch metrics of a trial",
+         "The rows of metrics.jsonl (epoch, train_loss, val, lr, seconds, gpu_mem_mb) from byte `offset`; call "
+         "again with the returned `offset` to follow a running trial. `final` holds the closing scores.",
+         {"trial": S, "offset": {**I, "default": 0}}, ["trial"]),
+    tool("dlnet_trial_report", "Analysis report of a trial",
+         "Write and return report.md of a trial (hyperparameters, result, rule-based analysis: overfitting, "
+         "convergence, noise, comparison with the design's estimate) and curves.svg.",
+         {"trial": S}, ["trial"]),
+    tool("dlnet_trial_compare", "Compare trials",
+         "Hyperparameters, best/final scores, time and curves of two or more trials side by side, as data and "
+         "as a markdown table; names the best.",
+         {"trials": {"type": "array", "items": S, "minItems": 2}}, ["trials"]),
+    tool("dlnet_trial_control", "Stop, resume, clone, promote or delete a trial",
+         "action: cancel a running trial; resume an interrupted one from its checkpoint; clone it (optionally "
+         "with other epochs / seed / lr / wd / batch / device / amp) as a new trial; promote copies its weights "
+         "into the original package; delete removes it.",
+         {"trial": S, "action": {**S, "enum": ["cancel", "resume", "clone", "promote", "delete"]},
+          "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
+          "lr": {"type": "number"}, "wd": {"type": "number"}, "batch": I}, ["trial", "action"], RW),
+    tool("dlnet_sweep", "Hyperparameter sweep of designed networks",
+         "Try many hyperparameter values for one or several packages (the Top-K of a run) and rank them. "
+         "`action`: plan (the trials a sweep would make), start (runs in the server; poll with show), list, "
+         "show (progress + ranking), rank, cancel, promote (best configuration -> package best_hparams.json "
+         "and its weights), delete. Ranking = mean over seeds, paired t-test against the best, Holm "
+         "correction; one seed is 'not tested'. `space` like \"lr=0.001,0.003 wd=0.01\" (names: lr, wd, batch, "
+         "epochs, seed, amp); empty: the searched lr x0.5/x1/x2. `backends` local and/or colab run in "
+         "parallel; colab spends compute units: the estimate is checked against the balance first.",
+         {"action": {**S, "enum": ["plan", "start", "list", "show", "rank", "cancel", "promote", "delete"],
+                     "default": "list"},
+          "sweep": {**S, "description": "sweep id sw-YYMMDD-HHMMSS-xxxx (show, rank, cancel, promote, delete)"},
+          "packages": {"type": "array", "items": S, "description": "package folders (plan, start)"},
+          "data": S, "target": S, "epochs": I, "space": S,
+          "mode": {**S, "enum": ["grid", "random"], "default": "grid"}, "n": {**I, "default": 8},
+          "seeds": {**I, "default": 1},
+          "backends": {"type": "array", "items": {**S, "enum": ["local", "colab"]}, "default": ["local"]},
+          "gpu": S, "hours_each": {"type": "number", "default": 0.25}, "local_slots": {**I, "default": 1},
+          "promote_best": B}, [], RW),
     tool("dlnet_predict", "Predict with a trained baseline",
          "Run the package's predict.py on new data (same columns / shape as the training data, labels not "
          "needed) and write the predictions (.npy, or .csv). Background job.",
@@ -256,6 +325,9 @@ class Service:
         self.max_seconds = _seconds(max_budget)
         self._ws: service.Workspace | None = None
         self._jobs: service.Jobs | None = None
+        self._trials = None
+        self._sweeps = None
+        self._colab = None
         self._lock = threading.Lock()  # workspace / jobs creation
         self._torch = threading.Lock()  # one in-process torch tool at a time
         self.started = time.time()
@@ -276,7 +348,39 @@ class Service:
                 self._jobs = service.Jobs(ws, self.max_jobs)
             return self._jobs
 
+    @property
+    def colab(self):
+        from .colab import ColabService
+
+        root = self.ws.root
+        with self._lock:
+            if self._colab is None:
+                self._colab = ColabService(root)
+            return self._colab
+
+    @property
+    def trials(self):
+        from .trials import Trials
+
+        ws, jobs, colab = self.ws, self.jobs, self.colab
+        with self._lock:
+            if self._trials is None:
+                self._trials = Trials(ws, jobs, colab)
+            return self._trials
+
+    @property
+    def sweeps(self):
+        from .sweep import Sweeps
+
+        tr = self.trials
+        with self._lock:
+            if self._sweeps is None:
+                self._sweeps = Sweeps(tr)
+            return self._sweeps
+
     def close(self) -> None:
+        if self._colab is not None:
+            self._colab.close()
         if self._jobs is not None:
             self._jobs.shutdown()
 
@@ -315,6 +419,7 @@ class Service:
         cuda = torch.cuda.is_available()
         return {
             "dlnet": __version__, "torch": torch.__version__,
+            "gpus": envsetup.scan()["gpus"],
             "device": {"cuda": cuda, "gpu": torch.cuda.get_device_name(0) if cuda else None,
                        "mps": bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()),
                        "cpu_threads": os.cpu_count()},
@@ -687,17 +792,106 @@ class Service:
         pkg = self._package(a["package"])
         if not (pkg / "train.py").exists():
             raise ServiceError(f"{self.ws.rel(pkg)} has no train.py")
-        ns = self._namespace(a)
-        argv = [*service.package_python(), str(pkg / "train.py"), "--data", ns.data]
-        for k, flag in (("target", "--target"), ("x_key", "--x-key"), ("y_key", "--y-key"), ("cube_key", "--cube-key"),
-                        ("gt_key", "--gt-key"), ("epochs", "--epochs"), ("seed", "--seed"), ("device", "--device")):  # fmt: skip
-            if a.get(k) not in (None, ""):
-                argv += [flag, str(a[k])]
-        if ns.gt:
-            argv += ["--gt", ns.gt]
-        job = self.jobs.submit("train", argv, cwd=pkg, out=pkg, title=f"train {self.ws.rel(pkg)}",
-                               extra={"package": self.ws.rel(pkg)})  # fmt: skip
-        return self._wait(job, a, progress, cancelled)
+        ns = self._namespace(a)  # checks the data (and ground truth) paths
+        hp = {k: a[k] for k in trials.FLAGS if a.get(k) not in (None, "")}
+        t = self.trials.start(
+            self.ws.rel(pkg),
+            self.ws.rel(Path(ns.data)),
+            hp,
+            a.get("backend") or "local",
+            promote=a.get("promote", True) is not False,
+            options={"gpu": a.get("gpu")},
+        )
+        out = self._wait(self.jobs.get(t["job_id"]), a, progress, cancelled)
+        self.trials.get(
+            t["id"]
+        )  # the weights of a succeeded trial are copied into the package here
+        return {**out, "trial": t["id"]}
+
+    def tool_colab_usage(self, a, progress, cancelled):
+        out = self.colab.summary(fresh=bool(a.get("refresh")))
+        if out["balance"] is not None:
+            self.colab.record(
+                {"balance": out["balance"], "rate": out["rate"], "assignments": out["assignments"]}
+            )
+        if a.get("estimate_trials"):
+            out["estimate"] = self.colab.estimate(
+                int(a["estimate_trials"]), float(a.get("estimate_hours") or 1.0)
+            )
+        return out
+
+    def tool_env(self, a, progress, cancelled):
+        act = a.get("action", "status")
+        if act == "scan":
+            return envsetup.scan()
+        if act == "plan":
+            return envsetup.plan(envsetup.scan())
+        return envsetup.status()
+
+    def tool_trials(self, a, progress, cancelled):
+        rows = self.trials.listing(int(a.get("limit", 50)), a.get("status"), a.get("package"))
+        return {"trials": rows, "count": len(rows)}
+
+    def tool_trial(self, a, progress, cancelled):
+        t = self.trials.get(a["trial"])
+        t["recent"] = trials.read_metrics(self.trials.path(a["trial"]))["rows"][-5:]
+        return t
+
+    def tool_trial_curve(self, a, progress, cancelled):
+        return self.trials.metrics(a["trial"], int(a.get("offset", 0)))
+
+    def tool_trial_report(self, a, progress, cancelled):
+        from . import report
+
+        return report.build(self.trials, a["trial"])
+
+    def tool_trial_compare(self, a, progress, cancelled):
+        from . import report
+
+        data = self.trials.compare(list(a["trials"]))
+        return {**data, "markdown": report.compare_markdown(data)}
+
+    def tool_sweep(self, a, progress, cancelled):
+        act, sw = a.get("action", "list"), self.sweeps
+        if act in ("plan", "start"):
+            base = {k: a[k] for k in ("target", "epochs") if a.get(k) not in (None, "")}
+            pk = a.get("packages") or []
+            if act == "plan":
+                items = sw.plan(
+                    pk,
+                    a.get("space"),
+                    a.get("mode", "grid"),
+                    int(a.get("n", 8)),
+                    int(a.get("seeds", 1)),
+                    base,
+                )
+                return {"trials": items, "count": len(items)}
+            if not a.get("data"):
+                raise ServiceError("start needs `data`")
+            return sw.start(pk, a["data"], a.get("space"), a.get("mode", "grid"), int(a.get("n", 8)),
+                            int(a.get("seeds", 1)), base, a.get("backends") or ["local"], a.get("gpu") or "T4",
+                            float(a.get("hours_each", 0.25)), int(a.get("local_slots", 1)),
+                            bool(a.get("promote_best")))  # fmt: skip
+        if act == "list":
+            return {"sweeps": sw.listing()}
+        if not a.get("sweep"):
+            raise ServiceError(f"{act} needs `sweep`")
+        sid = a["sweep"]
+        return {"show": lambda: sw.get(sid), "rank": lambda: {"ranking": sw.get(sid)["ranking"]},
+                "cancel": lambda: sw.cancel(sid), "promote": lambda: sw.promote(sid),
+                "delete": lambda: sw.delete(sid)}[act]()  # fmt: skip
+
+    def tool_trial_control(self, a, progress, cancelled):
+        act, tid = a["action"], a["trial"]
+        if act == "cancel":
+            return self.trials.cancel(tid)
+        if act == "resume":
+            return self.trials.resume(tid)
+        if act == "promote":
+            return self.trials.promote(tid)
+        if act == "delete":
+            return self.trials.delete(tid)
+        return self.trials.clone(tid, {k: a[k] for k in trials.FLAGS if a.get(k) not in (None, "")})
 
     def tool_predict(self, a, progress, cancelled):
         pkg = self._package(a["package"])

@@ -186,3 +186,8 @@ ul.plain li:first-child { border-top: 0; }
   .cols2 { grid-template-columns: 1fr; }
   h1 { font-size: 21px; }
 }
+
+/* training lab: inline SVG curves follow the theme */
+svg.curve { width: 100%; height: auto; max-height: 240px; }
+svg.curve .cf { fill: none; stroke: var(--line-strong); }
+svg.curve .ct { fill: var(--muted); font-size: 11px; font-family: inherit; }

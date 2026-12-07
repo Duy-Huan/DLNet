@@ -26,6 +26,8 @@ DYNAMIC = (
     "client.state.",
     "client.help.",
     "jobs.filter.",
+    "lab.filter.",
+    "colab.alert.",
     "cmd.where.",
     "models.sort.",
     "plan.status.",

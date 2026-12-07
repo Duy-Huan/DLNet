@@ -1,6 +1,6 @@
 # Tài liệu DLNet
 
-Phiên bản tài liệu: **2.2.0** (phải trùng `version` trong `pyproject.toml`; `python scripts/release.py check` kiểm tra điều này).
+Phiên bản tài liệu: **2.3.0** (phải trùng `version` trong `pyproject.toml`; `python scripts/release.py check` kiểm tra điều này).
 
 DLNet nhận một bộ dữ liệu (bảng, ảnh, mask phân đoạn, chuỗi thời gian, ảnh siêu phổ, đồ thị, tương tác người dùng–mục) và trả về **Top-K mạng PyTorch** đã được huấn luyện thử, xếp hạng trung thực so với baseline cổ điển, mỗi mạng là một gói Python tự chạy (`model.py`, `train.py`, `config.yaml`, test).
 
@@ -13,6 +13,7 @@ DLNet nhận một bộ dữ liệu (bảng, ảnh, mask phân đoạn, chuỗi 
 | [zoo.md](zoo.md) | Danh mục mọi module của zoo (sinh tự động) | người thiết kế kiến trúc |
 | [ai-advisor.md](ai-advisor.md) | Tùy chọn kết nối AI: advisor (Claude Code, Codex, Gemini/Antigravity) (`--advisor`) | người dùng muốn AI tham gia |
 | [ui.md](ui.md) | Dashboard (`dlnet ui`): quản lý lần chạy, mô hình, job, log, MCP server và client AI; ước lượng trước khi chạy (`dlnet plan`), song ngữ, sáng/tối, bảo mật | người dùng thích giao diện |
+| [lab.md](lab.md) | Phòng huấn luyện: trial, GPU và PyTorch tự cài, Google Colab (đăng nhập, compute unit), sweep siêu tham số, báo cáo qua web / CLI / MCP, danh sách thử trên GPU và Colab thật | người dùng huấn luyện thật |
 | [mcp-server.md](mcp-server.md) | DLNet như một dịch vụ MCP qua HTTP (`dlnet serve`): chạy server, kết nối Claude Code / Codex / Antigravity, tool, job, bảo mật | người dùng AI để điều khiển DLNet |
 
 Tài liệu liên quan ở gốc repo: [`CHANGELOG.md`](../CHANGELOG.md) (thay đổi theo phiên bản), [`THIRD_PARTY.md`](../THIRD_PARTY.md) (nguồn module và kết quả đối chiếu với mã gốc), [`agent.md`](../agent.md) (kế hoạch, quy tắc phát triển, số đo chi tiết), [`skills/`](../skills/README.md) (quy trình cho người/AI phát triển).

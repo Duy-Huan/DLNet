@@ -200,7 +200,7 @@ Lệnh cuối xoá các image cũ không còn tên. Dữ liệu trong `work/` kh
 | `address already in use` | Cổng đang bận: chọn cổng khác, cùng một số cho cả `-p` và `--port`. |
 | `data.csv` không tìm thấy | Đường dẫn tính từ `/workspace`: file phải nằm trong thư mục đã gắn, ghi `--data data.csv` chứ không ghi đường dẫn của máy bạn. |
 | Build lỗi khi tải gói (mạng công ty) | Podman tự chuyển biến `HTTP_PROXY` / `HTTPS_PROXY` của máy vào lúc build; kiểm tra các biến này đã đặt. |
-| Muốn dùng GPU | Image chỉ có PyTorch CPU. Dùng gói cài hoặc `pip install` như mục **GPU NVIDIA** dưới đây. |
+| Muốn dùng GPU | Chạy container kèm GPU (`podman run --device nvidia.com/gpu=all ...` hoặc `docker run --gpus all ...`): lần khởi động đầu, dashboard quét GPU và cài đúng bản PyTorch vào `/workspace/.env` (xem mục **GPU trong container** dưới đây). Hoặc dùng gói cài / `pip install` như mục **GPU NVIDIA**. |
 
 ### 7. Kiểm thử image (cho người phát triển)
 
@@ -211,6 +211,18 @@ Lệnh cuối xoá các image cũ không còn tên. Dữ liệu trong `work/` kh
 - `serve` và `ui` riêng qua cổng publish.
 
 Thêm `--engine docker` để dùng Docker. Job CI `container` chạy script này bằng Podman trên mỗi commit.
+
+## GPU trong container (v2.3)
+
+Image vẫn nhỏ (PyTorch CPU). Khi chạy kèm GPU, DLNet tự lo phần còn lại:
+
+1. Quét máy chủ: `nvidia-smi` (tên GPU, bộ nhớ, driver, bản CUDA cao nhất driver chạy được), ROCm, Apple MPS: `dlnet env scan`.
+2. Chọn bản torch: CUDA ≥ 12.8 → `cu128`, ≥ 12.6 → `cu126`, ROCm → `rocm6.4`, còn lại CPU (driver quá cũ thì nói rõ cần cập nhật driver): `dlnet env plan`.
+3. Kiểm tra index có đúng phiên bản torch của DLNet, cài vào thư mục riêng `DLNET_ENV_DIR` (trong container: `/workspace/.env`, nằm trong volume nên chỉ cài một lần), rồi chạy thử một phép nhân ma trận trên GPU: `dlnet env setup`. `--dry-run` chỉ in kế hoạch.
+
+Lần khởi động đầu có GPU, dashboard tự chạy `dlnet env setup --auto` như một job (xem ở trang Job; đặt `DLNET_AUTO_ENV=0` để tắt, rồi bấm nút ở trang Hệ thống khi muốn). Mọi tiến trình DLNet và mọi lần huấn luyện đặt thư mục đó lên đầu `sys.path` / `PYTHONPATH`, nên image không bị sửa; xóa `/workspace/.env` là về CPU. Có nhiều GPU thì mỗi trial mới lấy GPU đang có ít lần huấn luyện nhất (`cuda:N`).
+
+Chạy kèm GPU: Podman (cần `nvidia-ctk cdi generate` một lần) `podman run --device nvidia.com/gpu=all ...`; Docker `docker run --gpus all ...`; `compose.yaml` và Quadlet có sẵn dòng để bỏ chú thích. **Chưa kiểm chứng trên GPU thật** trong CI của dự án (CI không có GPU): phần quét và chọn bản được kiểm bằng `nvidia-smi` giả, phần cài CUDA thật cần bạn thử trên máy có GPU.
 
 ## GPU NVIDIA
 

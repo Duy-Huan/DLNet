@@ -32,7 +32,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import jsonsafe
+from . import envsetup, jsonsafe
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 TEXT_LIMIT = 200_000  # characters returned by read_file / log tails at most
@@ -208,6 +208,7 @@ class Job:
         self.owner = kw.get("owner", os.getpid())  # the server process that runs the job
         self.pid = kw.get("pid")  # the job's own process while it runs
         self.proc: subprocess.Popen | None = None
+        self.env: dict = {}
         self.done = threading.Event()
         self.cancel_requested = False
         if self.status in FINAL:
@@ -215,6 +216,9 @@ class Job:
 
     def state(self) -> dict:
         return {k: getattr(self, k) for k in self.FIELDS}
+
+
+REMOTE_SLOTS = 4
 
 
 class Jobs:
@@ -229,6 +233,9 @@ class Jobs:
         self.lock = threading.Lock()
         self.jobs: dict[str, Job] = {}
         self.queue: queue.Queue = queue.Queue()
+        self.remote_queue: queue.Queue = (
+            queue.Queue()
+        )  # kind "colab": a driver that waits for a remote machine
         self.max_jobs = max(1, int(max_jobs))
         for f in sorted(self.dir.glob("*.json")):
             with contextlib.suppress(ValueError, KeyError, OSError):
@@ -244,8 +251,12 @@ class Jobs:
                     j.done.set()
                     self._save(j)
                 self.jobs[j.id] = j
-        self.workers = [threading.Thread(target=self._work, daemon=True, name=f"dlnet-job-{i}")
+        self.workers = [threading.Thread(target=self._work, args=(self.queue,), daemon=True, name=f"dlnet-job-{i}")
                         for i in range(self.max_jobs)]  # fmt: skip
+        # a remote training uses almost no local CPU: it does not take a local slot (the number of Colab
+        # sessions is limited by the Colab settings, dlnet/colab.py)
+        self.workers += [threading.Thread(target=self._work, args=(self.remote_queue,), daemon=True, name=f"dlnet-remote-{i}")
+                         for i in range(REMOTE_SLOTS)]  # fmt: skip
         for w in self.workers:
             w.start()
 
@@ -258,18 +269,21 @@ class Jobs:
         tmp.replace(self.dir / f"{j.id}.json")
 
     def submit(self, kind: str, argv: list[str], cwd: Path | None = None, out: Path | None = None,
-               title: str | None = None, extra: dict | None = None) -> Job:  # fmt: skip
+               title: str | None = None, extra: dict | None = None, env: dict | None = None) -> Job:  # fmt: skip
         j = Job(kind=kind, argv=[str(a) for a in argv], cwd=str(cwd or self.ws.root),
                 out=self.ws.rel(out) if out else None, title=title or kind, extra=extra)  # fmt: skip
+        j.env = {
+            str(k): str(v) for k, v in (env or {}).items()
+        }  # environment of this job only (not saved)
         with self.lock:
             self.jobs[j.id] = j
             self._save(j)
-        self.queue.put(j.id)
+        (self.remote_queue if kind == "colab" else self.queue).put(j.id)
         return j
 
-    def _work(self) -> None:
+    def _work(self, q: queue.Queue) -> None:
         while True:
-            j = self.jobs[self.queue.get()]
+            j = self.jobs[q.get()]
             with self.lock:
                 if j.cancel_requested or j.status != "queued":
                     continue
@@ -278,7 +292,13 @@ class Jobs:
             code, err = None, None
             try:
                 with open(self.log_path(j), "ab") as log:
-                    env = {**os.environ, **(self.env or {}), "PYTHONUNBUFFERED": "1"}
+                    env = {
+                        **os.environ,
+                        **envsetup.child_env(),
+                        **(self.env or {}),
+                        **j.env,
+                        "PYTHONUNBUFFERED": "1",
+                    }
                     kw = {"start_new_session": True} if os.name == "posix" else {
                         "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}  # fmt: skip
                     j.proc = subprocess.Popen(j.argv, cwd=j.cwd, stdout=log, stderr=subprocess.STDOUT,

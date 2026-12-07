@@ -52,6 +52,7 @@ const ICONS = {
   overview: ["M3 13h8V3H3z", "M13 21h8V11h-8z", "M3 21h8v-6H3z", "M13 9h8V3h-8z"],
   runs: ["M4 6h16", "M4 12h16", "M4 18h10"],
   models: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M12 12l8-4.5", "M12 12v9", "M12 12L4 7.5"],
+  lab: ["M9 3h6", "M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3", "M8 15h8"],
   jobs: ["M4 5h16v14H4z", "M8 10l3 2-3 2", "M13 15h3"],
   files: ["M3 7h6l2 2h10v10H3z"],
   commands: ["M5 7l5 5-5 5", "M12 19h7"],
@@ -289,7 +290,7 @@ async function pollChrome() {
 
 const ROUTES = {
   overview: viewOverview, workspace: viewWorkspace, runs: viewRuns, run: viewRun, models: viewModels, model: viewModel,
-  jobs: viewJobs, files: viewFiles, new: viewNew, commands: viewCommands, ai: viewAI, system: viewSystem,
+  jobs: viewJobs, lab: viewLab, files: viewFiles, new: viewNew, commands: viewCommands, ai: viewAI, system: viewSystem,
 };
 const PARENT = { run: "runs", model: "models", new: "runs", workspace: "overview" };
 
@@ -724,6 +725,388 @@ async function viewJobs(main, _rest, params) {
   every(1500, async () => {
     if (S.view !== "jobs") return;
     try { if (++n % 3 === 0) await load(); await tick(); } catch (e) { /* next tick */ }
+  });
+}
+
+/* ------------------------------------------------------------------ lab (recorded trainings) */
+
+const LAB_COLORS = ["#1F5FD1", "#B42318", "#1E7F4F", "#A15C00", "#7B3FB5", "#0E7C86"];
+
+/** Training loss / validation score per epoch as inline SVG; `series` = [{rows, color}] drawn over each other. */
+function curvesChart(series, key, label, xlabel) {
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 420, H = 190, L = 44, B = 24, T = 18, R = 8;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "curve");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  const add = (tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text !== undefined) e.textContent = text;
+    svg.append(e);
+    return e;
+  };
+  add("text", { x: L, y: 12, class: "ct" }, label);
+  const pts = series.map((s) => ({ ...s, p: s.rows.filter((r) => r[key] !== null && r[key] !== undefined && Number.isFinite(r[key])).map((r) => [r.epoch, r[key]]) }));
+  const all = pts.flatMap((s) => s.p);
+  add("rect", { x: L, y: T, width: W - L - R, height: H - T - B, class: "cf" });
+  if (all.length < 2) { add("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "ct" }, t("lab.no_curve")); return svg; }
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const sx = (x) => L + ((x - x0) / (x1 - x0 || 1)) * (W - L - R);
+  const sy = (y) => T + (H - T - B) - ((y - y0) / (y1 - y0 || 1)) * (H - T - B);
+  add("text", { x: L - 4, y: T + 9, "text-anchor": "end", class: "ct" }, Number(y1).toPrecision(3));
+  add("text", { x: L - 4, y: H - B, "text-anchor": "end", class: "ct" }, Number(y0).toPrecision(3));
+  add("text", { x: L, y: H - 6, class: "ct" }, (xlabel || t("lab.epoch")) + " " + x0);
+  add("text", { x: W - R, y: H - 6, "text-anchor": "end", class: "ct" }, String(x1));
+  for (const s of pts) if (s.p.length) add("path", { d: s.p.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1)).join(" "), fill: "none", stroke: s.color, "stroke-width": 1.8 });
+  return svg;
+}
+
+/** The Google Colab card of the Lab page: login, compute units, sessions, thresholds. */
+function colabCard() {
+  const box = h("details", { class: "card", style: "margin-bottom:16px", open: store("colab_open") !== "0" ? "open" : null });
+  box.addEventListener("toggle", () => store("colab_open", box.open ? "1" : "0"));
+  const body = h("div");
+  const codeIn = h("input", { type: "text", class: "mono", placeholder: t("colab.code_ph"), "aria-label": t("colab.code_ph"), style: "min-width:260px" });
+  const st = { data: null };
+  const post = (sub, b) => api("POST", "/api/lab/colab" + sub, b || {});
+  function alertsBox(d) {
+    return d.alerts.map((a) => h("p", { class: a.level === "block" ? "bad" : "warn", style: "margin:6px 0" },
+      t("colab.alert." + a.code, { balance: a.balance !== undefined ? a.balance.toFixed(2) : "", limit: a.limit, hours: a.hours })));
+  }
+  function loginPart(d) {
+    const lg = d.login || {};
+    const parts = [h("p", { class: "hint" }, t("colab.not_logged_in"))];
+    if (lg.state === "url" || lg.state === "checking") {
+      parts.push(h("p", {}, h("a", { href: lg.url, target: "_blank", rel: "noopener" }, t("colab.open_url"))),
+        h("div", { class: "row" }, codeIn, h("button", { type: "button", class: "primary", disabled: lg.state === "checking" ? "disabled" : null,
+          onclick: act(async () => { await post("/login/code", { code: codeIn.value }); codeIn.value = ""; refresh(); }) }, t("colab.submit_code"))),
+        h("p", { class: "hint" }, lg.state === "checking" ? t("colab.checking") : t("colab.paste_hint")));
+    } else {
+      if (lg.state === "failed") parts.push(h("p", { class: "bad" }, lg.error || t("colab.login_failed")));
+      parts.push(h("button", { type: "button", class: "primary", disabled: lg.state === "starting" ? "disabled" : null,
+        onclick: act(async () => { await post("/login"); refresh(); }) }, t("colab.login")));
+    }
+    return parts;
+  }
+  function settingsForm(d) {
+    const v = { ...d.settings };
+    const num = (k, lab, step) => h("label", { class: "field" }, h("span", {}, lab),
+      h("input", { type: "number", min: 0, step: step || "any", value: String(v[k]), style: "width:110px", oninput: (e) => { v[k] = e.target.value; } }));
+    return h("details", {}, h("summary", { class: "hint" }, t("colab.settings")),
+      h("div", { class: "row", style: "margin-top:8px" }, num("warn_units", t("colab.warn_units")), num("warn_hours", t("colab.warn_hours")), num("block_units", t("colab.block_units")), num("max_sessions", t("colab.max_sessions"), 1),
+        h("button", { type: "button", onclick: act(async () => { await post("/settings", v); toast(t("colab.saved")); refresh(); }) }, t("colab.save"))),
+      h("p", { class: "hint" }, t("colab.settings_hint")));
+  }
+  function draw(d) {
+    st.data = d;
+    const kids = [];
+    if (!d.installed) kids.push(h("p", {}, d.platform_ok ? t("colab.not_installed") : t("colab.no_windows")));
+    else if (d.logged_in === false) kids.push(...loginPart(d));
+    else {
+      if (d.logged_in === null) kids.push(h("p", { class: "warn" }, t("colab.unknown") + " " + (d.error || "")), d.raw ? h("pre", { class: "code" }, d.raw) : null);
+      kids.push(...alertsBox(d));
+      kids.push(h("div", { class: "kpis", style: "margin:8px 0" },
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.balance")), h("div", { class: "v" }, d.balance === null ? "—" : d.balance.toFixed(2))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.rate")), h("div", { class: "v" }, d.rate === null ? "—" : d.rate.toFixed(2))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.hours_left")), h("div", { class: "v" }, d.hours_left === null ? "—" : d.hours_left.toFixed(1))),
+        h("div", { class: "kpi" }, h("div", { class: "k" }, t("colab.active")), h("div", { class: "v" }, d.assignments === null ? "—" : d.assignments))));
+      const hist = d.history.map((r, i) => ({ epoch: i + 1, balance: r.balance }));
+      if (hist.length > 1) kids.push(curvesChart([{ rows: hist, color: LAB_COLORS[0] }], "balance", t("colab.history"), t("colab.sample")));
+      kids.push(h("h3", {}, t("colab.sessions")));
+      kids.push(d.sessions.length ? table([{ label: t("colab.s_name") }, { label: t("colab.s_hw") }, { label: t("colab.s_shape") }, { label: t("colab.s_status") }, { label: "" }],
+        d.sessions.map((x) => h("tr", {}, h("td", { class: "mono" }, x.name), h("td", {}, x.hardware), h("td", {}, x.shape), h("td", {}, x.status || ""),
+          h("td", { class: "r" }, x.name !== "?" ? h("button", { type: "button", class: "danger", onclick: act(async () => { await post("/stop", { name: x.name }); refresh(); }) }, t("lab.stop")) : "")))) :
+        h("p", { class: "hint" }, d.sessions_error || t("colab.no_sessions")));
+      if (d.unparsed.length) kids.push(h("p", { class: "warn" }, t("colab.unparsed")), h("pre", { class: "code" }, d.unparsed.join("\n")));
+      kids.push(settingsForm(d), h("div", { class: "row", style: "margin-top:8px" }, h("button", { type: "button", onclick: act(async () => { await post("/logout"); refresh(); }) }, t("colab.logout")),
+        h("button", { type: "button", onclick: () => refresh(true) }, t("colab.refresh"))));
+    }
+    kids.push(h("p", { class: "hint" }, t("colab.privacy")));
+    box.replaceChildren(h("summary", {}, h("strong", {}, t("colab.title")), " ", d.logged_in ? h("span", { class: "status s-succeeded" }, t("colab.ready")) : h("span", { class: "status s-empty" }, t("colab.off"))), body);
+    body.replaceChildren(...kids.filter(Boolean));
+  }
+  async function refresh(fresh) { draw(await api("GET", "/api/lab/colab" + (fresh ? "?refresh=1" : ""))); }
+  return { el: box, refresh, get data() { return st.data; } };
+}
+
+/* ------------------------------------------------------------------ sweeps (Lab page) */
+
+function sweepsCard(colabData) {
+  const box = h("details", { class: "card", style: "margin-bottom:16px", open: store("sweep_open") === "1" ? "open" : null });
+  box.addEventListener("toggle", () => store("sweep_open", box.open ? "1" : "0"));
+  const body = h("div");
+  const st = { id: null, list: [], cur: null };
+  const verdictText = (v) => ({ best: t("sweep.v_best"), worse: t("sweep.v_worse"), better: t("sweep.v_better"), "no significant difference": t("sweep.v_same"),
+    "not tested": t("sweep.v_untested"), "-": t("sweep.v_none") })[v] || v;
+  const cfg = (hp) => Object.entries(hp).filter(([k]) => k !== "target").sort().map(([k, v]) => k + "=" + (typeof v === "number" ? +v.toPrecision(4) : v)).join(" ");
+  function detail(g) {
+    const kids = [h("div", { class: "row", style: "align-items:center" }, h("strong", { class: "mono" }, g.id), statusEl(g.status),
+      h("span", { class: "hint" }, g.done + "/" + g.total + " · " + g.backends.join(" + ") + (g.colab_units !== null && g.colab_units !== undefined ? " · " + t("colab.units_used", { n: g.colab_units }) : "")))];
+    if (g.estimate) kids.push(h("p", { class: "hint" }, t("sweep.estimate", { units: g.estimate.units === null ? "?" : g.estimate.units, n: g.estimate.trials, balance: g.estimate.balance === null ? "?" : g.estimate.balance })));
+    if (g.waiting) kids.push(h("p", { class: "warn" }, t("sweep.waiting") + " " + g.waiting));
+    if (g.error) kids.push(h("p", { class: "bad" }, g.error));
+    const refused = g.items.find((i) => i.error);
+    if (refused) kids.push(h("p", { class: "bad" }, refused.error));
+    if (g.promoted) kids.push(h("p", { class: "hint" }, t("sweep.promoted", { pkg: g.promoted.package })));
+    kids.push(g.ranking.length ? table([{ label: "#" }, { label: t("lab.network") }, { label: t("sweep.config") }, { label: "n", r: true }, { label: t("sweep.mean"), r: true }, { label: "±", r: true }, { label: "p (Holm)", r: true }, { label: t("sweep.verdict") }],
+      g.ranking.map((r) => h("tr", {}, h("td", {}, r.rank), h("td", { class: "mono" }, r.package.split("/").slice(-1)[0]), h("td", { class: "mono" }, cfg(r.hparams)), h("td", { class: "r" }, r.n),
+        h("td", { class: "r" }, fmt(r.mean)), h("td", { class: "r" }, r.std === null ? "—" : fmt(r.std)), h("td", { class: "r" }, r.p_adj === null ? "—" : r.p_adj.toFixed(3)), h("td", {}, verdictText(r.verdict)))), 560) :
+      h("p", { class: "hint" }, t("sweep.no_rank")));
+    kids.push(h("p", { class: "hint" }, t("sweep.rule")));
+    kids.push(h("div", { class: "row" },
+      g.status === "running" ? h("button", { type: "button", class: "danger", onclick: act(async () => { await tool("dlnet_sweep", { action: "cancel", sweep: g.id }); refresh(); }) }, t("lab.stop")) : null,
+      g.ranking.length ? h("button", { type: "button", onclick: act(async () => { await tool("dlnet_sweep", { action: "promote", sweep: g.id }); toast(t("sweep.promote_done")); refresh(); }) }, t("sweep.promote")) : null,
+      g.status !== "running" ? h("button", { type: "button", class: "danger", onclick: act(async () => { if (!confirm(t("sweep.confirm_delete"))) return; await tool("dlnet_sweep", { action: "delete", sweep: g.id }); st.id = null; refresh(); }) }, t("lab.delete")) : null));
+    return kids;
+  }
+  async function newDialog() {
+    const models = (await api("GET", "/api/models")).models.filter((m) => m.package);
+    if (!models.length) { toast(t("lab.no_models")); return; }
+    const files = (await tool("dlnet_files", { folder: "data", depth: 3, limit: 500 })).entries.filter((e) => e.type === "file" && DATA_EXT.includes(ext(e.path)));
+    if (!files.length) { toast(t("files.empty")); return; }
+    const cd = colabData() || {};
+    const colabReady = cd.installed && cd.logged_in;
+    const o = { packages: new Set([models[0].package]), data: files[0].path, target: "", space: "", mode: "grid", n: 8, seeds: 3, local: true, colab: false, gpu: "T4", slots: 1, hours: 0.25, promote: false, epochs: "" };
+    const targetBox = h("div");
+    async function drawTarget() {
+      o.target = "";
+      if (ext(o.data) !== ".csv") { targetBox.replaceChildren(); return; }
+      try {
+        const cols = await csvColumns(o.data);
+        o.target = guessTarget(cols);
+        targetBox.replaceChildren(h("label", { class: "field" }, h("span", {}, t("new.target")), h("select", { onchange: (e) => { o.target = e.target.value; } }, cols.map((c) => h("option", { value: c, selected: c === o.target ? "selected" : null }, c)))));
+      } catch (e) { targetBox.replaceChildren(h("p", { class: "bad" }, e.message)); }
+    }
+    const note = h("p", { class: "hint" });
+    const preview = async () => {
+      try {
+        const a = { action: "plan", packages: [...o.packages], space: o.space, mode: o.mode, n: Number(o.n), seeds: Number(o.seeds) };
+        const r = await tool("dlnet_sweep", a);
+        note.className = "hint";
+        note.textContent = t("sweep.plan_n", { n: r.count });
+      } catch (e) { note.className = "bad"; note.textContent = e.message; }
+    };
+    const field = (k, lab, type, w) => h("label", { class: "field" }, h("span", {}, lab), h("input", { type: type || "text", class: type ? null : "mono", style: "width:" + (w || 150) + "px", value: String(o[k]), oninput: (e) => { o[k] = e.target.value; preview(); } }));
+    const close = modal(h("h3", {}, t("sweep.new_title")),
+      h("div", { class: "field" }, h("span", {}, t("sweep.packages")), h("div", { style: "max-height:140px; overflow:auto" }, models.map((m) => h("label", { class: "row", style: "margin:2px 0" },
+        h("input", { type: "checkbox", checked: o.packages.has(m.package), onchange: (e) => { if (e.target.checked) o.packages.add(m.package); else o.packages.delete(m.package); preview(); } }), m.package)))),
+      h("label", { class: "field" }, h("span", {}, t("lab.dataset")), h("select", { onchange: (e) => { o.data = e.target.value; drawTarget(); } }, files.map((f) => h("option", { value: f.path }, f.path)))),
+      targetBox,
+      h("label", { class: "field" }, h("span", {}, t("sweep.space")), h("input", { type: "text", class: "mono", placeholder: "lr=0.001,0.003 wd=0.01,0.05", style: "width:100%", oninput: (e) => { o.space = e.target.value; preview(); } })),
+      h("p", { class: "hint" }, t("sweep.space_hint")),
+      h("div", { class: "row" }, h("label", { class: "field" }, h("span", {}, t("sweep.mode")), h("select", { onchange: (e) => { o.mode = e.target.value; preview(); } }, h("option", { value: "grid" }, t("sweep.grid")), h("option", { value: "random" }, t("sweep.random")))),
+        field("n", t("sweep.n"), "number", 80), field("seeds", t("sweep.seeds"), "number", 80), field("epochs", t("models.epochs"), "number", 90)),
+      note,
+      h("div", { class: "row" },
+        h("label", { class: "row" }, h("input", { type: "checkbox", checked: true, onchange: (e) => { o.local = e.target.checked; } }), t("colab.local")),
+        h("label", { class: "row" }, h("input", { type: "checkbox", disabled: colabReady ? null : "disabled", onchange: (e) => { o.colab = e.target.checked; } }), t("colab.colab") + (colabReady ? "" : " (" + t("colab.login_first") + ")")),
+        field("slots", t("sweep.slots"), "number", 70), field("hours", t("sweep.hours_each"), "number", 80)),
+      h("p", { class: "hint" }, t("colab.privacy")),
+      h("label", { class: "row", style: "margin:8px 0" }, h("input", { type: "checkbox", onchange: (e) => { o.promote = e.target.checked; } }), t("sweep.promote_opt")),
+      h("div", { class: "row", style: "margin-top:14px; justify-content:flex-end" },
+        h("button", { type: "button", class: "primary", onclick: act(async () => {
+          const backends = [o.local ? "local" : null, o.colab ? "colab" : null].filter(Boolean);
+          const a = { action: "start", packages: [...o.packages], data: o.data, space: o.space, mode: o.mode, n: Number(o.n), seeds: Number(o.seeds), backends,
+            gpu: o.gpu, hours_each: Number(o.hours), local_slots: Number(o.slots), promote_best: o.promote };
+          if (o.target) a.target = o.target;
+          if (o.epochs !== "") a.epochs = Number(o.epochs);
+          const g = await tool("dlnet_sweep", a);
+          close();
+          toast(t("sweep.started"));
+          st.id = g.id;
+          box.open = true;
+          await refresh();
+        }) }, t("lab.start")),
+        h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
+    drawTarget();
+    preview();
+  }
+  function draw() {
+    const list = st.list.length ? table([{ label: "id" }, { label: t("sweep.status") }, { label: t("sweep.progress"), r: true }, { label: t("sweep.best"), r: true }],
+      st.list.map((x) => h("tr", { class: x.id === st.id ? "on" : "", style: "cursor:pointer", onclick: () => { st.id = x.id; refresh(); } },
+        h("td", { class: "mono" }, x.id), h("td", {}, statusEl(x.status)), h("td", { class: "r" }, x.done + "/" + x.total), h("td", { class: "r" }, x.best === null || x.best === undefined ? "—" : fmt(x.best))))) :
+      h("p", { class: "hint" }, t("sweep.empty"));
+    box.replaceChildren(h("summary", {}, h("strong", {}, t("sweep.title")), " ", h("span", { class: "hint" }, String(st.list.length))), body);
+    body.replaceChildren(h("p", { class: "hint" }, t("sweep.lead")), h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: act(newDialog) }, t("sweep.new"))), list,
+      ...(st.cur ? [h("div", { style: "margin-top:12px" }, ...detail(st.cur))] : []));
+  }
+  async function refresh() {
+    st.list = (await tool("dlnet_sweep", { action: "list" })).sweeps;
+    if (!st.id && st.list.length) st.id = (st.list.find((x) => x.status === "running") || st.list[0]).id;
+    st.cur = st.id && st.list.some((x) => x.id === st.id) ? await tool("dlnet_sweep", { action: "show", sweep: st.id }) : null;
+    draw();
+  }
+  return { el: box, refresh };
+}
+
+async function viewLab(main, _rest, params) {
+  const st = { id: params.id || null, filter: store("lab_filter") || "all", trials: [], picked: new Set(), compare: false, offset: 0, rows: [], report: "" };
+  const list = h("div", { class: "list" });
+  const detail = h("div", { class: "grow card" });
+  const filters = h("div", { class: "tabs" });
+  const cmpBtn = h("button", { type: "button", onclick: () => { st.compare = true; drawDetail(); } });
+  const FIN = ["succeeded", "failed", "cancelled", "lost"];
+  const test = (x) => ((x.final || {}).test || {}).score;
+  function drawFilters() {
+    filters.replaceChildren(...["all", "active", "succeeded", "failed"].map((f) => h("button", { type: "button", class: f === st.filter ? "on" : "",
+      onclick: () => { st.filter = f; store("lab_filter", f); drawFilters(); drawList(); } }, t("lab.filter." + f))));
+  }
+  function drawList() {
+    const keep = (x) => st.filter === "all" || (st.filter === "active" && busy(x.status)) || (st.filter === "succeeded" && x.status === "succeeded") || (st.filter === "failed" && (x.status === "failed" || x.status === "lost"));
+    const shown = st.trials.filter(keep);
+    cmpBtn.textContent = t("lab.compare", { n: st.picked.size });
+    cmpBtn.disabled = st.picked.size < 2;
+    list.replaceChildren(...(shown.length ? shown.map((x) => h("div", { class: "item" + (x.id === st.id && !st.compare ? " on" : ""), style: "gap:8px" },
+      h("input", { type: "checkbox", "aria-label": t("lab.compare", { n: "" }), checked: st.picked.has(x.id),
+        onchange: (e) => { if (e.target.checked) st.picked.add(x.id); else st.picked.delete(x.id); drawList(); } }),
+      h("button", { type: "button", class: "item", style: "flex:1; min-width:0", onclick: () => { st.id = x.id; st.compare = false; st.offset = 0; st.rows = []; history.replaceState(null, "", "#/lab?id=" + encodeURIComponent(x.id)); drawList(); drawDetail(); } },
+        h("span", { class: "two" }, h("span", { class: "mono", title: x.title }, x.title),
+          h("span", { class: "meta" }, x.id + " · " + (x.epochs_done || 0) + " " + t("lab.k_epochs").toLowerCase() + (x.best_val !== null && x.best_val !== undefined ? " · " + fmt(x.best_val) : ""))),
+        statusEl(x.status)))) : [h("p", { class: "hint", style: "padding:8px" }, t("lab.empty"))]));
+  }
+  async function control(action, extra) {
+    return tool("dlnet_trial_control", { trial: st.id, action, ...(extra || {}) });
+  }
+  async function drawDetail() {
+    if (st.compare) return drawCompare();
+    if (!st.id) { detail.replaceChildren(h("p", { class: "hint" }, t("lab.pick"))); return; }
+    const id = st.id;
+    const x = await tool("dlnet_trial", { trial: id });
+    if (id !== st.id || st.compare) return;
+    const m = await tool("dlnet_trial_curve", { trial: id, offset: st.offset });
+    if (id !== st.id) return;
+    st.rows = st.offset && m.offset >= st.offset ? st.rows.concat(m.rows) : m.rows;
+    st.offset = m.offset;
+    if (!busy(x.status) && (!st.report || st.reportId !== id || st.reportFor !== x.status + x.epochs_done)) {
+      st.report = (await tool("dlnet_trial_report", { trial: id })).report;
+      st.reportId = id;
+      st.reportFor = x.status + x.epochs_done;
+    } else if (busy(x.status)) st.report = "";
+    const hp = x.hparams || {}, se = x.searched || {};
+    const rowsHp = [["lr", t("lab.lr")], ["wd", t("lab.wd")], ["batch", t("lab.batch")], ["epochs", t("lab.k_epochs")]].map(([k, lab]) =>
+      h("tr", {}, h("td", {}, lab), h("td", { class: "r num" }, hp[k] !== undefined ? String(hp[k]) : h("span", { class: "hint" }, t("lab.hp.default"))), h("td", { class: "r num" }, se[k] !== undefined && se[k] !== null ? String(se[k]) : "—")));
+    for (const k of ["seed", "device", "amp", "target"]) if (hp[k] !== undefined) rowsHp.push(h("tr", {}, h("td", {}, k), h("td", { class: "r num" }, String(hp[k])), h("td", {}, "")));
+    const fin = FIN.includes(x.status);
+    const kpi = (k, v) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
+    detail.replaceChildren(...[
+      h("div", { class: "head", style: "margin-bottom:12px" },
+        h("div", { style: "min-width:0" }, h("h3", { style: "overflow-wrap:anywhere" }, x.title),
+          h("div", { class: "row", style: "font-size:12px; color:var(--muted)" }, statusEl(x.status), h("span", { class: "mono" }, x.id), "·", when(x.created), x.error ? h("span", { class: "bad" }, "· " + x.error) : null)),
+        h("div", { class: "row" },
+          busy(x.status) ? h("button", { type: "button", class: "danger", onclick: act(async () => { await control("cancel"); toast(t("run.cancelled")); drawDetail(); }) }, t("lab.stop")) : null,
+          fin && x.files.includes("last.pt") ? h("button", { type: "button", onclick: act(async () => { await control("resume"); drawDetail(); }) }, t("lab.resume")) : null,
+          h("button", { type: "button", onclick: act(async () => { const c = await control("clone"); st.id = c.id; st.offset = 0; st.rows = []; await load(); drawDetail(); }) }, t("lab.clone")),
+          x.weights && fin ? h("button", { type: "button", onclick: act(async () => { await control("promote"); toast(t("lab.promoted")); }) }, t("lab.promote")) : null,
+          fin ? h("button", { type: "button", class: "danger", onclick: act(async () => { if (!confirm(t("lab.confirm_delete"))) return; await control("delete"); st.id = null; history.replaceState(null, "", "#/lab"); await load(); drawDetail(); }) }, t("lab.delete")) : null)),
+      h("div", { class: "kpis", style: "margin-bottom:16px" }, kpi(t("lab.k_epochs"), String(x.epochs_done) + (se.epochs ? " / " + (hp.epochs || se.epochs) : "")), kpi(t("lab.k_best"), fmt(x.best_val)), kpi(t("lab.k_test"), fmt(((x.final || {}).test || {}).score)), kpi(t("lab.k_time"), duration(x.seconds))),
+      h("h2", {}, t("lab.curves")),
+      h("div", { class: "cols2", style: "grid-template-columns:repeat(auto-fit,minmax(280px,1fr))" }, curvesChart([{ rows: st.rows, color: LAB_COLORS[1] }], "train_loss", t("lab.loss")), curvesChart([{ rows: st.rows, color: LAB_COLORS[2] }], "val", t("lab.val"))),
+      h("h2", {}, t("lab.hparams")),
+      table([{ label: "" }, { label: t("lab.hp.used"), r: 1 }, { label: t("lab.hp.searched"), r: 1 }], rowsHp),
+      h("p", { class: "hint" }, t("lab.package") + ": ", h("a", { href: "#/model/" + encodeURIComponent(x.package) }, x.package), " · " + t("lab.data") + ": ", h("span", { class: "mono" }, x.data), " · " + t("lab.backend") + ": " + (x.host || x.backend) + (x.colab_units !== null && x.colab_units !== undefined ? " · " + t("colab.units_used", { n: x.colab_units }) : "") + " · " + t("lab.files") + ": " + x.files.join(", ")),
+      x.job_id ? h("p", {}, h("a", { href: "#/jobs?id=" + encodeURIComponent(x.job_id) }, t("lab.open_job"))) : null,
+      st.report ? h("details", { open: true }, h("summary", { class: "hint" }, t("lab.report")), h("pre", { class: "code", style: "white-space:pre-wrap" }, st.report)) : null].filter(Boolean));
+  }
+  async function drawCompare() {
+    const ids = [...st.picked];
+    const c = await tool("dlnet_trial_compare", { trials: ids });
+    const series = c.trials.map((x, i) => ({ rows: x.curve, color: LAB_COLORS[i % LAB_COLORS.length] }));
+    detail.replaceChildren(
+      h("div", { class: "head", style: "margin-bottom:12px" }, h("h3", {}, t("lab.cmp_title")), h("button", { type: "button", onclick: () => { st.compare = false; drawList(); drawDetail(); } }, t("lab.cmp_back"))),
+      curvesChart(series, "val", t("lab.cmp_curves")),
+      h("div", { class: "row", style: "margin:8px 0" }, c.trials.map((x, i) => h("span", { class: "chip", style: "border-left:4px solid " + LAB_COLORS[i % LAB_COLORS.length] }, x.id))),
+      table([{ label: t("lab.col.trial") }, { label: t("lab.col.network") }, { label: "lr", r: 1 }, { label: "wd", r: 1 }, { label: "batch", r: 1 }, { label: t("lab.k_epochs"), r: 1 }, { label: t("lab.col.val"), r: 1 }, { label: t("lab.col.test"), r: 1 }, { label: t("lab.col.time"), r: 1 }],
+        c.trials.map((x) => { const hp = x.hparams || {}, se = x.searched || {}; const v = (k) => (hp[k] !== undefined ? hp[k] : se[k]);
+          return h("tr", {}, h("td", { class: "mono" }, x.id, x.id === c.best ? h("span", { class: "sub" }, t("lab.cmp_best")) : null), h("td", {}, x.package.split("/").pop()),
+            h("td", { class: "r num" }, v("lr") ?? "—"), h("td", { class: "r num" }, v("wd") ?? "—"), h("td", { class: "r num" }, v("batch") ?? "—"), h("td", { class: "r num" }, v("epochs") ?? "—"),
+            h("td", { class: "r num" }, fmt(x.best_val)), h("td", { class: "r num" }, fmt(test(x))), h("td", { class: "r num" }, duration(x.seconds))); })));
+  }
+  async function newDialog() {
+    const models = (await api("GET", "/api/models")).models.filter((m) => m.package);
+    if (!models.length) { toast(t("lab.no_models")); return; }
+    const files = (await tool("dlnet_files", { folder: "data", depth: 3, limit: 500 })).entries.filter((e) => e.type === "file" && DATA_EXT.includes(ext(e.path)));
+    if (!files.length) { toast(t("files.empty")); return; }
+    const cd = cc.data || {};
+    const o = { package: models[0].package, data: files[0].path, target: "", epochs: "", seed: "", lr: "", wd: "", batch: "", device: "auto", amp: "auto", promote: false, backend: "local", gpu: "T4" };
+    const colabReady = cd.installed && cd.logged_in;
+    const colabNote = h("p", { class: "hint", hidden: true }, t("colab.privacy"));
+    const deviceRow = h("div", { class: "row" });
+    const drawBackend = () => {
+      colabNote.hidden = o.backend !== "colab";
+      deviceRow.replaceChildren(o.backend === "colab" ?
+        h("label", { class: "field" }, h("span", {}, t("colab.gpu")), h("select", { onchange: (e) => { o.gpu = e.target.value; } }, [...(cd.gpus || ["T4"]), "cpu"].map((d) => h("option", { value: d, selected: d === o.gpu ? "selected" : null }, d)))) :
+        h("label", { class: "field" }, h("span", {}, t("models.device")), h("select", { onchange: (e) => { o.device = e.target.value; } }, ["auto", "cpu", "cuda", "mps"].map((d) => h("option", { value: d }, d)))),
+        h("label", { class: "field" }, h("span", {}, t("lab.amp")), h("select", { onchange: (e) => { o.amp = e.target.value; } }, ["auto", "off", "bf16", "fp16"].map((d) => h("option", { value: d }, d)))));
+    };
+    const targetBox = h("div");
+    async function drawTarget() {
+      o.target = "";
+      if (ext(o.data) !== ".csv") { targetBox.replaceChildren(); return; }
+      try {
+        const cols = await csvColumns(o.data);
+        o.target = guessTarget(cols);
+        targetBox.replaceChildren(h("label", { class: "field" }, h("span", {}, t("new.target")),
+          h("select", { onchange: (e) => { o.target = e.target.value; } }, cols.map((c) => h("option", { value: c, selected: c === o.target ? "selected" : null }, c)))));
+      } catch (e) { targetBox.replaceChildren(h("p", { class: "bad" }, e.message)); }
+    }
+    const num = (k, lab, step) => h("label", { class: "field" }, h("span", {}, t(lab)), h("input", { type: "number", step: step || "any", min: 0, style: "width:120px", oninput: (e) => { o[k] = e.target.value; } }));
+    const close = modal(h("h3", {}, t("lab.new_title")),
+      h("label", { class: "field" }, h("span", {}, t("lab.network")), h("select", { onchange: (e) => { o.package = e.target.value; } }, models.map((m) => h("option", { value: m.package }, m.package + (m.trained ? " ✓" : ""))))),
+      h("label", { class: "field" }, h("span", {}, t("lab.dataset")), h("select", { onchange: (e) => { o.data = e.target.value; drawTarget(); } }, files.map((f) => h("option", { value: f.path }, f.path)))),
+      targetBox,
+      h("div", { class: "row" }, num("epochs", "models.epochs", 1), num("seed", "models.seed", 1), num("batch", "lab.batch", 1)),
+      h("div", { class: "row" }, num("lr", "lab.lr"), num("wd", "lab.wd")),
+      h("label", { class: "field" }, h("span", {}, t("colab.where")),
+        h("select", { onchange: (e) => { o.backend = e.target.value; drawBackend(); } }, h("option", { value: "local" }, t("colab.local")), h("option", { value: "colab", disabled: colabReady ? null : "disabled" }, t("colab.colab") + (colabReady ? "" : " (" + t("colab.login_first") + ")")))),
+      deviceRow, colabNote,
+      h("label", { class: "row", style: "margin:8px 0" }, h("input", { type: "checkbox", onchange: (e) => { o.promote = e.target.checked; } }), t("lab.promote_opt")),
+      h("div", { class: "row", style: "margin-top:14px; justify-content:flex-end" },
+        h("button", { type: "button", class: "primary", onclick: act(async () => {
+          const a = { package: o.package, data: o.data, promote: o.promote };
+          for (const k of ["target", "epochs", "seed", "lr", "wd", "batch"]) if (o[k] !== "") a[k] = ["target"].includes(k) ? o[k] : Number(o[k]);
+          if (o.backend === "local" && o.device !== "auto") a.device = o.device;
+          if (o.amp !== "auto") a.amp = o.amp;
+          if (o.backend === "colab") { a.backend = "colab"; a.gpu = o.gpu; }
+          const r = await tool("dlnet_train", { ...a, wait: 0 });
+          close();
+          toast(t("lab.started"));
+          if (r.trial) { st.id = r.trial; st.compare = false; st.offset = 0; st.rows = []; }
+          await load();
+          drawDetail();
+        }) }, t("lab.start")),
+        h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
+    drawTarget();
+    drawBackend();
+  }
+  async function load() {
+    st.trials = (await tool("dlnet_trials", { limit: 200 })).trials;
+    for (const id of [...st.picked]) if (!st.trials.some((x) => x.id === id)) st.picked.delete(id);
+    if (!st.id && st.trials.length) st.id = (st.trials.find((x) => busy(x.status)) || st.trials[0]).id;
+    drawList();
+  }
+  const cc = colabCard();
+  const sc = sweepsCard(() => cc.data);
+  main.replaceChildren(head(t("lab.title"), t("lab.lead"), h("button", { type: "button", class: "primary", onclick: act(newDialog) }, t("lab.new")), cmpBtn), cc.el, sc.el,
+    h("div", { class: "split" }, h("div", { class: "side" }, filters, h("div", { class: "card", style: "padding:6px; max-height:70vh; overflow:auto" }, list), h("p", { class: "hint" }, t("lab.compare_hint"))), detail));
+  drawFilters();
+  await load();
+  cc.refresh().catch((e) => toast(e.message));
+  sc.refresh().catch((e) => toast(e.message));
+  await drawDetail();
+  let tick = 0;
+  every(2000, async () => {
+    if (S.view !== "lab") return;
+    try {
+      await load();
+      if (!st.compare) await drawDetail();
+      const lg = (cc.data || {}).login || {};
+      if (tick % 2 === 0) await sc.refresh();
+      if (++tick % 10 === 0 || ["starting", "url", "checking"].includes(lg.state)) await cc.refresh();
+    } catch (e) { /* next tick */ }
   });
 }
 
@@ -1233,6 +1616,22 @@ async function viewAI(main) {
 /* ------------------------------------------------------------------ system */
 
 async function viewSystem(main) {
+  const gpuBox = h("div", { class: "card" }, h("p", { class: "hint" }, t("files.detecting")));
+  const runEnv = (values) => act(async () => { const r = await api("POST", "/api/command", { command: "env", values }); location.hash = "#/jobs?id=" + encodeURIComponent(r.job_id); });
+  tool("dlnet_env", { action: "status" }).then((e) => {
+    const sc = e.scan, tc = e.torch || {};
+    gpuBox.replaceChildren(
+      sc.gpus.length ? h("div", { class: "list" }, sc.gpus.map((g) => h("div", { class: "item" }, h("span", { class: "two" }, h("span", { class: "mono" }, "GPU " + g.index + " · " + g.name),
+        h("span", { class: "meta" }, g.memory_mb ? bytes(g.memory_mb * 1048576) + " · driver " + g.driver : ""))))) : h("p", { class: "hint" }, t("system.no_gpu")),
+      h("div", { class: "grid3 sunken", style: "margin:12px 0" }, kv(t("system.torch_seen"), (tc.version || tc.error || "—") + " (" + (e.build || "—") + ")"),
+        kv(t("system.torch_dev"), (tc.devices || []).join(", ") || "CPU"), kv(t("system.plan"), e.plan.wheel), kv(t("system.env_ready"), e.ready ? t("common.yes") : t("common.no"))),
+      h("p", { class: "hint" }, e.plan.reason + " · " + e.env_dir),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "primary", onclick: runEnv({ action: "setup" }) }, t("system.env_setup")),
+        h("button", { type: "button", onclick: runEnv({ action: "setup", dry_run: true }) }, t("system.env_dry")),
+        h("button", { type: "button", onclick: () => route() }, t("system.env_scan"))),
+      h("p", { class: "hint" }, t("system.env_note")));
+  }).catch((err) => gpuBox.replaceChildren(h("p", { class: "bad" }, err.message)));
   const infoBox = h("div", { class: "grid3 sunken" }, h("p", { class: "hint" }, t("files.detecting")));
   const zooBody = h("tbody");
   const kindSel = h("select", { "aria-label": t("system.kind"), onchange: () => loadZoo() }, h("option", { value: "" }, t("system.all_kinds")),
@@ -1256,6 +1655,7 @@ async function viewSystem(main) {
     head(t("system.title"), t("system.lead"),
       h("button", { type: "button", class: "primary", onclick: act(async () => { const r = await api("POST", "/api/command", { command: "selfcheck", values: {} }); location.hash = "#/jobs?id=" + encodeURIComponent(r.job_id); }) }, t("system.selfcheck"))),
     infoBox,
+    h("section", {}, h("h2", {}, t("system.gpu")), gpuBox),
     h("section", {}, h("div", { class: "head", style: "margin-bottom:10px" }, h("h2", { style: "margin:0" }, t("system.zoo")), h("div", { class: "row" }, q, kindSel)),
       table([{ label: t("system.col.op") }, { label: t("system.col.kinds") }, { label: t("system.col.tags") }, { label: t("system.col.source") }], zooBody, 640)));
   tool("dlnet_info", {}).then((i) => {
