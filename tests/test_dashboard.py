@@ -599,3 +599,73 @@ def test_container_mode_listens_wide_and_leaves_client_files_alone(ui, container
     st, r = _req(port, "POST", "/api/clients/connect", {"client": "claude"}, _tok(srv))
     assert st == 400 and "container" in r["error"]
     assert not mcp_clients.config_path("claude").exists()
+
+
+# ------------------------------------------------------------ branches of the last review
+
+
+def test_an_append_option_is_written_once_per_value(monkeypatch):
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers()
+    s = sub.add_parser("demo")
+    s.add_argument("--tag", action="append")
+    monkeypatch.setattr(cli_schema, "_parser", lambda: ap)
+    assert cli_schema.argv("demo", {"tag": ["a", "b"]}) == ["demo", "--tag=a", "--tag=b"]
+
+
+def test_pid_alive_when_the_process_belongs_to_another_user(monkeypatch):
+    def deny(pid, sig):
+        raise PermissionError
+
+    monkeypatch.setattr(service.os, "kill", deny)
+    assert service.pid_alive(12345) is True
+
+
+def test_a_tool_error_of_the_mcp_server_is_raised(monkeypatch):
+    class R:
+        headers = {}
+
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    bodies = iter([b"{}", json.dumps({"result": {"isError": True, "content": [{"text": "boom"}]}}).encode()])
+    monkeypatch.setattr(ui_server.urllib.request, "urlopen", lambda *a, **k: R(next(bodies)))
+    m = ui_server.McpProcess()
+    m.cfg = {"port": 1, "token": "t"}
+    with pytest.raises(ServiceError, match="boom"):
+        m.call("dlnet_info", {})
+
+
+def test_design_command_keeps_its_run_folder_only_inside_the_workspace(ui, monkeypatch):
+    srv, _ = ui
+    seen = []
+
+    def submit(kind, argv, **kw):
+        seen.append((kind, kw.get("out")))
+        return type("J", (), {"id": "job-0101010101-abcdef"})()
+
+    monkeypatch.setattr(srv.app.svc.jobs, "submit", submit)
+    monkeypatch.setattr(cli_schema, "argv", lambda name, values: [name])
+    srv.app.command("design", {"out": "runs/inside"})
+    srv.app.command("design", {"out": "../outside"})  # refused by the workspace: no run folder, still runs
+    assert seen[0][1] is not None and seen[1][1] is None
+
+
+def test_browse_hides_dot_folders(ui, tmp_path):
+    srv, port = ui
+    (tmp_path / "shown").mkdir()
+    (tmp_path / ".hidden").mkdir()
+    st, b = _req(port, "GET", f"/api/browse?path={tmp_path}", headers=_tok(srv))
+    names = [d["name"] for d in b["dirs"]]
+    assert st == 200 and "shown" in names and ".hidden" not in names

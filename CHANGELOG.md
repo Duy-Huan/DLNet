@@ -6,6 +6,8 @@ Quy tắc: mọi thay đổi người dùng nhìn thấy được phải thêm m
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-07
+
 - **Dashboard `dlnet ui` làm lại** (xem `doc/ui.md`): thanh điều hướng với Tổng quan, Lần chạy, Mô hình, Job, Tệp, Lệnh, AI, Hệ thống.
   - Theo dõi mọi mạng đã thiết kế (sơ đồ, họ mạng, tham số, FLOPs, val/test; huấn luyện, dự đoán, PyTorch thuần, tải zip ngay trên trang); job và log cuộn trực tiếp, dừng job; chọn và đổi thư mục workspace, nhập tệp từ máy, mở thư mục, bỏ lần chạy vào `runs/_trash/`.
   - Mọi lệnh CLI là một form lấy trực tiếp từ parser của CLI (`dlnet/cli_schema.py`, `cli.build_parser()`), nên giao diện luôn khớp CLI; mục Nâng cao của Chạy mới có đủ tùy chọn của `design`.
@@ -632,7 +634,8 @@ Bản đầu tiên: prototype chạy được từ dữ liệu đến Top-K base
 - Chưa có zero-cost proxy, cost model FLOPs/VRAM, Tensor-LoRA, deep unfolding; chưa có plugin image và timeseries.
 - Kết quả trên Indian Pines và Pavia University là một lần chạy ngắn trên CPU: với chia theo khối, mạng sâu chưa vượt rõ baseline cổ điển.
 
-[Unreleased]: https://github.com/Duy-Huan/DLNet/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Duy-Huan/DLNet/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/Duy-Huan/DLNet/releases/tag/v2.2.0
 [2.1.0]: https://github.com/Duy-Huan/DLNet/releases/tag/v2.1.0
 [2.0.0]: https://github.com/Duy-Huan/DLNet/releases/tag/v2.0.0
 [1.9.0]: https://github.com/Duy-Huan/DLNet/releases/tag/v1.9.0
