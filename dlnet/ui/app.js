@@ -52,6 +52,7 @@ const ICONS = {
   overview: ["M3 13h8V3H3z", "M13 21h8V11h-8z", "M3 21h8v-6H3z", "M13 9h8V3h-8z"],
   runs: ["M4 6h16", "M4 12h16", "M4 18h10"],
   models: ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M12 12l8-4.5", "M12 12v9", "M12 12L4 7.5"],
+  lab: ["M9 3h6", "M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3", "M8 15h8"],
   jobs: ["M4 5h16v14H4z", "M8 10l3 2-3 2", "M13 15h3"],
   files: ["M3 7h6l2 2h10v10H3z"],
   commands: ["M5 7l5 5-5 5", "M12 19h7"],
@@ -289,7 +290,7 @@ async function pollChrome() {
 
 const ROUTES = {
   overview: viewOverview, workspace: viewWorkspace, runs: viewRuns, run: viewRun, models: viewModels, model: viewModel,
-  jobs: viewJobs, files: viewFiles, new: viewNew, commands: viewCommands, ai: viewAI, system: viewSystem,
+  jobs: viewJobs, lab: viewLab, files: viewFiles, new: viewNew, commands: viewCommands, ai: viewAI, system: viewSystem,
 };
 const PARENT = { run: "runs", model: "models", new: "runs", workspace: "overview" };
 
@@ -724,6 +725,186 @@ async function viewJobs(main, _rest, params) {
   every(1500, async () => {
     if (S.view !== "jobs") return;
     try { if (++n % 3 === 0) await load(); await tick(); } catch (e) { /* next tick */ }
+  });
+}
+
+/* ------------------------------------------------------------------ lab (recorded trainings) */
+
+const LAB_COLORS = ["#1F5FD1", "#B42318", "#1E7F4F", "#A15C00", "#7B3FB5", "#0E7C86"];
+
+/** Training loss / validation score per epoch as inline SVG; `series` = [{rows, color}] drawn over each other. */
+function curvesChart(series, key, label) {
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 420, H = 190, L = 44, B = 24, T = 18, R = 8;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "curve");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  const add = (tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text !== undefined) e.textContent = text;
+    svg.append(e);
+    return e;
+  };
+  add("text", { x: L, y: 12, class: "ct" }, label);
+  const pts = series.map((s) => ({ ...s, p: s.rows.filter((r) => r[key] !== null && r[key] !== undefined && Number.isFinite(r[key])).map((r) => [r.epoch, r[key]]) }));
+  const all = pts.flatMap((s) => s.p);
+  add("rect", { x: L, y: T, width: W - L - R, height: H - T - B, class: "cf" });
+  if (all.length < 2) { add("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "ct" }, t("lab.no_curve")); return svg; }
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const sx = (x) => L + ((x - x0) / (x1 - x0 || 1)) * (W - L - R);
+  const sy = (y) => T + (H - T - B) - ((y - y0) / (y1 - y0 || 1)) * (H - T - B);
+  add("text", { x: L - 4, y: T + 9, "text-anchor": "end", class: "ct" }, Number(y1).toPrecision(3));
+  add("text", { x: L - 4, y: H - B, "text-anchor": "end", class: "ct" }, Number(y0).toPrecision(3));
+  add("text", { x: L, y: H - 6, class: "ct" }, t("lab.epoch") + " " + x0);
+  add("text", { x: W - R, y: H - 6, "text-anchor": "end", class: "ct" }, String(x1));
+  for (const s of pts) if (s.p.length) add("path", { d: s.p.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1)).join(" "), fill: "none", stroke: s.color, "stroke-width": 1.8 });
+  return svg;
+}
+
+async function viewLab(main, _rest, params) {
+  const st = { id: params.id || null, filter: store("lab_filter") || "all", trials: [], picked: new Set(), compare: false, offset: 0, rows: [], report: "" };
+  const list = h("div", { class: "list" });
+  const detail = h("div", { class: "grow card" });
+  const filters = h("div", { class: "tabs" });
+  const cmpBtn = h("button", { type: "button", onclick: () => { st.compare = true; drawDetail(); } });
+  const FIN = ["succeeded", "failed", "cancelled", "lost"];
+  const test = (x) => ((x.final || {}).test || {}).score;
+  function drawFilters() {
+    filters.replaceChildren(...["all", "active", "succeeded", "failed"].map((f) => h("button", { type: "button", class: f === st.filter ? "on" : "",
+      onclick: () => { st.filter = f; store("lab_filter", f); drawFilters(); drawList(); } }, t("lab.filter." + f))));
+  }
+  function drawList() {
+    const keep = (x) => st.filter === "all" || (st.filter === "active" && busy(x.status)) || (st.filter === "succeeded" && x.status === "succeeded") || (st.filter === "failed" && (x.status === "failed" || x.status === "lost"));
+    const shown = st.trials.filter(keep);
+    cmpBtn.textContent = t("lab.compare", { n: st.picked.size });
+    cmpBtn.disabled = st.picked.size < 2;
+    list.replaceChildren(...(shown.length ? shown.map((x) => h("div", { class: "item" + (x.id === st.id && !st.compare ? " on" : ""), style: "gap:8px" },
+      h("input", { type: "checkbox", "aria-label": t("lab.compare", { n: "" }), checked: st.picked.has(x.id),
+        onchange: (e) => { if (e.target.checked) st.picked.add(x.id); else st.picked.delete(x.id); drawList(); } }),
+      h("button", { type: "button", class: "item", style: "flex:1; min-width:0", onclick: () => { st.id = x.id; st.compare = false; st.offset = 0; st.rows = []; history.replaceState(null, "", "#/lab?id=" + encodeURIComponent(x.id)); drawList(); drawDetail(); } },
+        h("span", { class: "two" }, h("span", { class: "mono", title: x.title }, x.title),
+          h("span", { class: "meta" }, x.id + " · " + (x.epochs_done || 0) + " " + t("lab.k_epochs").toLowerCase() + (x.best_val !== null && x.best_val !== undefined ? " · " + fmt(x.best_val) : ""))),
+        statusEl(x.status)))) : [h("p", { class: "hint", style: "padding:8px" }, t("lab.empty"))]));
+  }
+  async function control(action, extra) {
+    return tool("dlnet_trial_control", { trial: st.id, action, ...(extra || {}) });
+  }
+  async function drawDetail() {
+    if (st.compare) return drawCompare();
+    if (!st.id) { detail.replaceChildren(h("p", { class: "hint" }, t("lab.pick"))); return; }
+    const id = st.id;
+    const x = await tool("dlnet_trial", { trial: id });
+    if (id !== st.id || st.compare) return;
+    const m = await tool("dlnet_trial_curve", { trial: id, offset: st.offset });
+    if (id !== st.id) return;
+    st.rows = st.offset && m.offset >= st.offset ? st.rows.concat(m.rows) : m.rows;
+    st.offset = m.offset;
+    if (!busy(x.status) && (!st.report || st.reportId !== id || st.reportFor !== x.status + x.epochs_done)) {
+      st.report = (await tool("dlnet_trial_report", { trial: id })).report;
+      st.reportId = id;
+      st.reportFor = x.status + x.epochs_done;
+    } else if (busy(x.status)) st.report = "";
+    const hp = x.hparams || {}, se = x.searched || {};
+    const rowsHp = [["lr", t("lab.lr")], ["wd", t("lab.wd")], ["batch", t("lab.batch")], ["epochs", t("lab.k_epochs")]].map(([k, lab]) =>
+      h("tr", {}, h("td", {}, lab), h("td", { class: "r num" }, hp[k] !== undefined ? String(hp[k]) : h("span", { class: "hint" }, t("lab.hp.default"))), h("td", { class: "r num" }, se[k] !== undefined && se[k] !== null ? String(se[k]) : "—")));
+    for (const k of ["seed", "device", "amp", "target"]) if (hp[k] !== undefined) rowsHp.push(h("tr", {}, h("td", {}, k), h("td", { class: "r num" }, String(hp[k])), h("td", {}, "")));
+    const fin = FIN.includes(x.status);
+    const kpi = (k, v) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
+    detail.replaceChildren(...[
+      h("div", { class: "head", style: "margin-bottom:12px" },
+        h("div", { style: "min-width:0" }, h("h3", { style: "overflow-wrap:anywhere" }, x.title),
+          h("div", { class: "row", style: "font-size:12px; color:var(--muted)" }, statusEl(x.status), h("span", { class: "mono" }, x.id), "·", when(x.created), x.error ? h("span", { class: "bad" }, "· " + x.error) : null)),
+        h("div", { class: "row" },
+          busy(x.status) ? h("button", { type: "button", class: "danger", onclick: act(async () => { await control("cancel"); toast(t("run.cancelled")); drawDetail(); }) }, t("lab.stop")) : null,
+          fin && x.files.includes("last.pt") ? h("button", { type: "button", onclick: act(async () => { await control("resume"); drawDetail(); }) }, t("lab.resume")) : null,
+          h("button", { type: "button", onclick: act(async () => { const c = await control("clone"); st.id = c.id; st.offset = 0; st.rows = []; await load(); drawDetail(); }) }, t("lab.clone")),
+          x.weights && fin ? h("button", { type: "button", onclick: act(async () => { await control("promote"); toast(t("lab.promoted")); }) }, t("lab.promote")) : null,
+          fin ? h("button", { type: "button", class: "danger", onclick: act(async () => { if (!confirm(t("lab.confirm_delete"))) return; await control("delete"); st.id = null; history.replaceState(null, "", "#/lab"); await load(); drawDetail(); }) }, t("lab.delete")) : null)),
+      h("div", { class: "kpis", style: "margin-bottom:16px" }, kpi(t("lab.k_epochs"), String(x.epochs_done) + (se.epochs ? " / " + (hp.epochs || se.epochs) : "")), kpi(t("lab.k_best"), fmt(x.best_val)), kpi(t("lab.k_test"), fmt(((x.final || {}).test || {}).score)), kpi(t("lab.k_time"), duration(x.seconds))),
+      h("h2", {}, t("lab.curves")),
+      h("div", { class: "cols2", style: "grid-template-columns:repeat(auto-fit,minmax(280px,1fr))" }, curvesChart([{ rows: st.rows, color: LAB_COLORS[1] }], "train_loss", t("lab.loss")), curvesChart([{ rows: st.rows, color: LAB_COLORS[2] }], "val", t("lab.val"))),
+      h("h2", {}, t("lab.hparams")),
+      table([{ label: "" }, { label: t("lab.hp.used"), r: 1 }, { label: t("lab.hp.searched"), r: 1 }], rowsHp),
+      h("p", { class: "hint" }, t("lab.package") + ": ", h("a", { href: "#/model/" + encodeURIComponent(x.package) }, x.package), " · " + t("lab.data") + ": ", h("span", { class: "mono" }, x.data), " · " + t("lab.backend") + ": " + x.backend + " · " + t("lab.files") + ": " + x.files.join(", ")),
+      x.job_id ? h("p", {}, h("a", { href: "#/jobs?id=" + encodeURIComponent(x.job_id) }, t("lab.open_job"))) : null,
+      st.report ? h("details", { open: true }, h("summary", { class: "hint" }, t("lab.report")), h("pre", { class: "code", style: "white-space:pre-wrap" }, st.report)) : null].filter(Boolean));
+  }
+  async function drawCompare() {
+    const ids = [...st.picked];
+    const c = await tool("dlnet_trial_compare", { trials: ids });
+    const series = c.trials.map((x, i) => ({ rows: x.curve, color: LAB_COLORS[i % LAB_COLORS.length] }));
+    detail.replaceChildren(
+      h("div", { class: "head", style: "margin-bottom:12px" }, h("h3", {}, t("lab.cmp_title")), h("button", { type: "button", onclick: () => { st.compare = false; drawList(); drawDetail(); } }, t("lab.cmp_back"))),
+      curvesChart(series, "val", t("lab.cmp_curves")),
+      h("div", { class: "row", style: "margin:8px 0" }, c.trials.map((x, i) => h("span", { class: "chip", style: "border-left:4px solid " + LAB_COLORS[i % LAB_COLORS.length] }, x.id))),
+      table([{ label: t("lab.col.trial") }, { label: t("lab.col.network") }, { label: "lr", r: 1 }, { label: "wd", r: 1 }, { label: "batch", r: 1 }, { label: t("lab.k_epochs"), r: 1 }, { label: t("lab.col.val"), r: 1 }, { label: t("lab.col.test"), r: 1 }, { label: t("lab.col.time"), r: 1 }],
+        c.trials.map((x) => { const hp = x.hparams || {}, se = x.searched || {}; const v = (k) => (hp[k] !== undefined ? hp[k] : se[k]);
+          return h("tr", {}, h("td", { class: "mono" }, x.id, x.id === c.best ? h("span", { class: "sub" }, t("lab.cmp_best")) : null), h("td", {}, x.package.split("/").pop()),
+            h("td", { class: "r num" }, v("lr") ?? "—"), h("td", { class: "r num" }, v("wd") ?? "—"), h("td", { class: "r num" }, v("batch") ?? "—"), h("td", { class: "r num" }, v("epochs") ?? "—"),
+            h("td", { class: "r num" }, fmt(x.best_val)), h("td", { class: "r num" }, fmt(test(x))), h("td", { class: "r num" }, duration(x.seconds))); })));
+  }
+  async function newDialog() {
+    const models = (await api("GET", "/api/models")).models.filter((m) => m.package);
+    if (!models.length) { toast(t("lab.no_models")); return; }
+    const files = (await tool("dlnet_files", { folder: "data", depth: 3, limit: 500 })).entries.filter((e) => e.type === "file" && DATA_EXT.includes(ext(e.path)));
+    if (!files.length) { toast(t("files.empty")); return; }
+    const o = { package: models[0].package, data: files[0].path, target: "", epochs: "", seed: "", lr: "", wd: "", batch: "", device: "auto", amp: "auto", promote: false };
+    const targetBox = h("div");
+    async function drawTarget() {
+      o.target = "";
+      if (ext(o.data) !== ".csv") { targetBox.replaceChildren(); return; }
+      try {
+        const cols = await csvColumns(o.data);
+        o.target = guessTarget(cols);
+        targetBox.replaceChildren(h("label", { class: "field" }, h("span", {}, t("new.target")),
+          h("select", { onchange: (e) => { o.target = e.target.value; } }, cols.map((c) => h("option", { value: c, selected: c === o.target ? "selected" : null }, c)))));
+      } catch (e) { targetBox.replaceChildren(h("p", { class: "bad" }, e.message)); }
+    }
+    const num = (k, lab, step) => h("label", { class: "field" }, h("span", {}, t(lab)), h("input", { type: "number", step: step || "any", min: 0, style: "width:120px", oninput: (e) => { o[k] = e.target.value; } }));
+    const close = modal(h("h3", {}, t("lab.new_title")),
+      h("label", { class: "field" }, h("span", {}, t("lab.network")), h("select", { onchange: (e) => { o.package = e.target.value; } }, models.map((m) => h("option", { value: m.package }, m.package + (m.trained ? " ✓" : ""))))),
+      h("label", { class: "field" }, h("span", {}, t("lab.dataset")), h("select", { onchange: (e) => { o.data = e.target.value; drawTarget(); } }, files.map((f) => h("option", { value: f.path }, f.path)))),
+      targetBox,
+      h("div", { class: "row" }, num("epochs", "models.epochs", 1), num("seed", "models.seed", 1), num("batch", "lab.batch", 1)),
+      h("div", { class: "row" }, num("lr", "lab.lr"), num("wd", "lab.wd")),
+      h("div", { class: "row" },
+        h("label", { class: "field" }, h("span", {}, t("models.device")), h("select", { onchange: (e) => { o.device = e.target.value; } }, ["auto", "cpu", "cuda", "mps"].map((d) => h("option", { value: d }, d)))),
+        h("label", { class: "field" }, h("span", {}, t("lab.amp")), h("select", { onchange: (e) => { o.amp = e.target.value; } }, ["auto", "off", "bf16", "fp16"].map((d) => h("option", { value: d }, d))))),
+      h("label", { class: "row", style: "margin:8px 0" }, h("input", { type: "checkbox", onchange: (e) => { o.promote = e.target.checked; } }), t("lab.promote_opt")),
+      h("div", { class: "row", style: "margin-top:14px; justify-content:flex-end" },
+        h("button", { type: "button", class: "primary", onclick: act(async () => {
+          const a = { package: o.package, data: o.data, promote: o.promote };
+          for (const k of ["target", "epochs", "seed", "lr", "wd", "batch"]) if (o[k] !== "") a[k] = ["target"].includes(k) ? o[k] : Number(o[k]);
+          if (o.device !== "auto") a.device = o.device;
+          if (o.amp !== "auto") a.amp = o.amp;
+          const r = await tool("dlnet_train", { ...a, wait: 0 });
+          close();
+          toast(t("lab.started"));
+          if (r.trial) { st.id = r.trial; st.compare = false; st.offset = 0; st.rows = []; }
+          await load();
+          drawDetail();
+        }) }, t("lab.start")),
+        h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
+    drawTarget();
+  }
+  async function load() {
+    st.trials = (await tool("dlnet_trials", { limit: 200 })).trials;
+    for (const id of [...st.picked]) if (!st.trials.some((x) => x.id === id)) st.picked.delete(id);
+    if (!st.id && st.trials.length) st.id = (st.trials.find((x) => busy(x.status)) || st.trials[0]).id;
+    drawList();
+  }
+  main.replaceChildren(head(t("lab.title"), t("lab.lead"), h("button", { type: "button", class: "primary", onclick: act(newDialog) }, t("lab.new")), cmpBtn),
+    h("div", { class: "split" }, h("div", { class: "side" }, filters, h("div", { class: "card", style: "padding:6px; max-height:70vh; overflow:auto" }, list), h("p", { class: "hint" }, t("lab.compare_hint"))), detail));
+  drawFilters();
+  await load();
+  await drawDetail();
+  every(2000, async () => {
+    if (S.view !== "lab") return;
+    try { await load(); if (!st.compare) await drawDetail(); } catch (e) { /* next tick */ }
   });
 }
 

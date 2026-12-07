@@ -409,3 +409,21 @@ def test_mcp_tools_read_what_the_cli_wrote(ws):
             svc.call("dlnet_trial", {"trial": cl["id"]})
     finally:
         svc.close()
+
+
+def test_train_tool_without_promotion_and_without_waiting(ws):
+    root, pkg = ws
+    (root / pkg / "model.pt").unlink(missing_ok=True)
+    svc = mcp_tools.Service(root, default_wait=120)
+    try:
+        args = {"package": pkg, "data": "data/t.csv", "target": "y", "epochs": 1, "device": "cpu",
+                "amp": "off", "promote": False}  # fmt: skip
+        out = svc.call(
+            "dlnet_train", {**args, "wait": 0}
+        )  # the dashboard starts trainings this way
+        assert out["trial"] and out["status"] in ("queued", "running", "succeeded")
+        done = _wait(svc.trials, out["trial"])
+        assert done["status"] == "succeeded" and done["weights"] and not done["promoted"]
+        assert not (root / pkg / "model.pt").exists()  # kept in the trial only
+    finally:
+        svc.close()

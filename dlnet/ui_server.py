@@ -794,7 +794,13 @@ class Handler(BaseHTTPRequestHandler):
                 )
             if path.startswith("/api/tool/") and method == "POST":
                 name = path[len("/api/tool/") :]
-                if name in ("dlnet_design", "dlnet_plan", "dlnet_job", "dlnet_paper"):
+                if name in (
+                    "dlnet_design",
+                    "dlnet_plan",
+                    "dlnet_job",
+                    "dlnet_paper",
+                    "dlnet_train",
+                ):
                     body.setdefault("wait", 0)  # the page polls; a request never blocks
                 return self._send(200, {"ok": True, "result": app.svc.call(name, body)})
             if path == "/api/tools":

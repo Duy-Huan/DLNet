@@ -25,7 +25,7 @@ Một lần chạy khởi động trong terminal (`dlnet design ... --out runs/t
 
 ## Các màn hình
 
-Thanh bên trái: **Tổng quan, Lần chạy, Mô hình, Job, Tệp, Lệnh, AI, Hệ thống**, nút **Chạy mới** và thư mục workspace (bấm để đổi). Chấm xanh cạnh AI nghĩa là MCP server đang chạy; số trên Job là số job đang chạy.
+Thanh bên trái: **Tổng quan, Lần chạy, Mô hình, Phòng huấn luyện, Job, Tệp, Lệnh, AI, Hệ thống**, nút **Chạy mới** và thư mục workspace (bấm để đổi). Chấm xanh cạnh AI nghĩa là MCP server đang chạy; số trên Job là số job đang chạy.
 
 1. **Tổng quan**: số lần chạy, mạng đã thiết kế, job đang chạy / lỗi, trạng thái MCP server và client AI đang hoạt động; job gần nhất, kết quả mới nhất, ba client AI và các lời gọi tool gần nhất của chúng. Tự cập nhật mỗi vài giây.
 2. **Lần chạy**: mọi thư mục trong `runs/` với top-1, val (± độ lệch), test, thời điểm và trạng thái; có ô tìm. Bấm vào để xem chi tiết:
@@ -37,6 +37,7 @@ Thanh bên trái: **Tổng quan, Lần chạy, Mô hình, Job, Tệp, Lệnh, AI
    - sơ đồ khối, kiến trúc dạng zoo spec, các tệp của gói, và `report.md`, `model.py` (PyTorch thuần), `config.yaml`, `train.py`, `predict.py` xem ngay trên trang;
    - **Huấn luyện đầy đủ…** và **Dự đoán…**: chọn dữ liệu trong workspace (hoặc nhập từ máy) rồi chạy `dlnet_train` / `dlnet_predict` như một job;
    - **PyTorch thuần** (`dlnet standalone`), tải `.zip`, mở thư mục.
+3b. **Phòng huấn luyện** (`#/lab`): mọi lần huấn luyện thật của các mạng đã thiết kế (mỗi lần là một thư mục `trials/<id>/`, đọc được cả bằng `dlnet trials` và tool MCP `dlnet_trials`...). Danh sách lọc theo trạng thái và cập nhật trực tiếp; chi tiết một lần có đường cong loss / validation theo epoch, bảng hyperparameter đã dùng so với bản thiết kế đã tìm, báo cáo phân tích, và các nút **Dừng, Tiếp tục** (từ checkpoint), **Nhân bản, Dùng trọng số** (chép vào gói để dự đoán), **Xóa**. **Huấn luyện mới…** chọn mạng, dữ liệu, cột target và epoch / seed / lr / wd / batch / thiết bị / độ chính xác số; tích hai lần chạy trở lên rồi **So sánh** để chồng đường cong và đặt hyperparameter cạnh nhau.
 4. **Job và log**: mọi job của workspace, kể cả job do AI qua MCP server khởi động hoặc do tiến trình DLNet khác, có nhãn nguồn (dashboard, client AI, tiến trình khác). Lọc theo đang chạy / lỗi / nguồn. Log của job đang chạy cuộn theo trực tiếp (cuộn lên để dừng theo), tải log, xem lệnh, **Dừng** job. Job của AI được dừng qua chính MCP server đã chạy nó; job của tiến trình khác phải dừng ở tiến trình đó.
 5. **Tệp**: cây tệp của workspace, kéo thả để tải lên (dữ liệu vào `data/`, `.yaml` vào `papers/`), hoặc **Nhập từ máy…**: duyệt bất kỳ thư mục nào của máy và chép tệp vào workspace (dữ liệu lớn không cần tải qua trình duyệt). Bấm một tệp để xem DLNet nhận ra loại gì (ảnh, ảnh siêu phổ, bảng…), kích thước, số lớp; tệp văn bản hiện nội dung.
 6. **Chạy mới**: chọn đầu vào (hoặc nhập từ máy) và ground truth (ảnh siêu phổ cần tệp `.mat` nhãn; DLNet tự đoán tệp có `gt` trong tên), tên đầu ra (tự đặt nếu để trống), ngân sách, số baseline, các paper cần so sánh. Mục **Tùy chọn nâng cao** có đủ mọi tùy chọn còn lại của `dlnet design`, đọc từ CLI; đặt tùy chọn nào thì dashboard chạy thẳng lệnh CLI với đúng tùy chọn đó. **Ước lượng trước** chạy `dlnet plan` (bên dưới).

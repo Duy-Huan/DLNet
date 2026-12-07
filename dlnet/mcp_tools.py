@@ -177,6 +177,8 @@ TOOLS = [
           "epochs": I, "seed": I, "device": S, "amp": {**S, "enum": ["auto", "off", "bf16", "fp16"]},
           "lr": {"type": "number", "description": "learning rate (default: the one the design searched)"},
           "wd": {"type": "number", "description": "weight decay"}, "batch": {**I, "description": "batch size"},
+          "promote": {"type": "boolean", "default": True, "description": "also copy the weights into the package "
+                      "(so dlnet_predict uses them); false keeps them in the trial only"},
           "wait": {**WAIT, "default": 45}}, ["package", "data"], RW),
     tool("dlnet_trials", "List training trials",
          "The trials (real trainings of designed networks) of this workspace, newest first: id, status, network, "
@@ -733,8 +735,16 @@ class Service:
             raise ServiceError(f"{self.ws.rel(pkg)} has no train.py")
         ns = self._namespace(a)  # checks the data (and ground truth) paths
         hp = {k: a[k] for k in trials.FLAGS if a.get(k) not in (None, "")}
-        t = self.trials.start(self.ws.rel(pkg), self.ws.rel(Path(ns.data)), hp, promote=True)
+        t = self.trials.start(
+            self.ws.rel(pkg),
+            self.ws.rel(Path(ns.data)),
+            hp,
+            promote=a.get("promote", True) is not False,
+        )
         out = self._wait(self.jobs.get(t["job_id"]), a, progress, cancelled)
+        self.trials.get(
+            t["id"]
+        )  # the weights of a succeeded trial are copied into the package here
         return {**out, "trial": t["id"]}
 
     def tool_trials(self, a, progress, cancelled):
