@@ -368,5 +368,12 @@
  "ws.opened": "Opened {path}",
  "ws.recent": "Recent",
  "ws.title": "Workspace",
- "ws.up": "parent folder"
+ "ws.up": "parent folder",
+ "new.target": "Target column",
+ "new.target_hint": "The column to predict; the other columns are the inputs.",
+ "files.csv_hint": "A table (CSV): choose the column to predict in New run, then DLNet reads it.",
+ "models.epochs": "Epochs (empty: the recipe's)",
+ "models.seed": "Seed",
+ "models.device": "Device",
+ "models.train_start": "Start training"
 }

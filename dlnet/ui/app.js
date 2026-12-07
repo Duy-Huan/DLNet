@@ -577,8 +577,8 @@ async function viewModel(main, path) {
   const files = (await tool("dlnet_files", { folder: pkg, depth: 1, limit: 100 })).entries.filter((e) => e.type === "file");
   const has = (f) => files.some((e) => e.path.endsWith("/" + f));
   const out = h("div");
-  const m = info.metrics || {};
   const cfg = info.config || {};
+  const row = ((await api("GET", "/api/models")).models || []).find((r) => r.package === pkg) || {};
   async function job(toolName, args) {
     const j = await tool(toolName, { ...args, wait: 0 });
     toast(t("models.job_started"));
@@ -594,6 +594,40 @@ async function viewModel(main, path) {
         h("button", { type: "button", onclick: () => { close(); importFromComputer((p) => onPick(p)); } }, t("files.import")),
         h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
   }
+  async function trainDialog(data) {
+    // the options of train.py: the target column of a table, the ground truth of a hyperspectral cube, epochs, seed, device
+    const o = { data, target: "", gt: "", epochs: "", seed: "", device: "auto" };
+    const fields = [];
+    if (ext(data) === ".csv") {
+      let cols = [];
+      try { cols = await csvColumns(data); } catch (e) { toast(e.message); return; }
+      o.target = guessTarget(cols);
+      fields.push(h("label", { class: "field" }, h("span", {}, t("new.target")),
+        h("select", { onchange: (e) => { o.target = e.target.value; } }, cols.map((c) => h("option", { value: c, selected: c === o.target ? "selected" : null }, c)))));
+    }
+    if (/hsi/.test(cfg.plugin || "")) {
+      const r = await tool("dlnet_files", { folder: "data", depth: 3, limit: 500 });
+      const others = r.entries.filter((e) => e.type === "file" && DATA_EXT.includes(ext(e.path)) && e.path !== data);
+      fields.push(h("label", { class: "field" }, h("span", {}, t("new.gt")),
+        h("select", { onchange: (e) => { o.gt = e.target.value; } }, h("option", { value: "" }, t("new.gt_none")), others.map((f) => h("option", { value: f.path }, f.path)))));
+    }
+    const dflt = (cfg.recipe || {}).epochs || (cfg.hyperparameters || {}).epochs || "";
+    fields.push(
+      h("label", { class: "field" }, h("span", {}, t("models.epochs")), h("input", { type: "number", min: 1, placeholder: String(dflt), style: "width:110px", oninput: (e) => { o.epochs = e.target.value; } })),
+      h("label", { class: "field" }, h("span", {}, t("models.seed")), h("input", { type: "number", min: 0, placeholder: "0", style: "width:110px", oninput: (e) => { o.seed = e.target.value; } })),
+      h("label", { class: "field" }, h("span", {}, t("models.device")),
+        h("select", { onchange: (e) => { o.device = e.target.value; } }, ["auto", "cpu", "cuda", "mps"].map((d) => h("option", { value: d }, d)))));
+    const close = modal(h("h3", {}, t("models.train")), h("p", { class: "hint mono", style: "margin-bottom:12px" }, data), ...fields,
+      h("div", { class: "row", style: "margin-top:14px; justify-content:flex-end" },
+        h("button", { type: "button", class: "primary", onclick: () => {
+          const a = { package: pkg, data };
+          for (const k of ["target", "gt", "epochs", "seed"]) if (o[k] !== "") a[k] = o[k];
+          if (o.device !== "auto") a.device = o.device;
+          close();
+          job("dlnet_train", a).catch((e) => toast(e.message));
+        } }, t("models.train_start")),
+        h("button", { type: "button", onclick: () => close() }, t("common.cancel"))));
+  }
   const show = async (f) => {
     const r = await tool("dlnet_read_file", { path: pkg + "/" + f, limit: 60000 });
     out.replaceChildren(h("div", { class: "row", style: "justify-content:space-between; margin-bottom:8px" }, h("span", { class: "mono" }, f),
@@ -606,14 +640,15 @@ async function viewModel(main, path) {
   main.replaceChildren(
     h("p", { style: "margin:0 0 8px" }, h("a", { href: "#/models" }, "← " + t("nav.models")), " · ", h("a", { href: "#/run/" + encodeURIComponent(run) }, run)),
     head(name, [cfg.family, cfg.task || cfg.domain].filter(Boolean).join(" · ") || pkg,
-      h("button", { type: "button", class: "primary", onclick: () => dataPicker(t("models.train"), (d) => job("dlnet_train", { package: pkg, data: d }).catch((e) => toast(e.message))) }, t("models.train")),
+      h("button", { type: "button", class: "primary", onclick: () => dataPicker(t("models.train"), (d) => trainDialog(d)) }, t("models.train")),
       h("button", { type: "button", onclick: () => dataPicker(t("models.predict"), (d) => job("dlnet_predict", { package: pkg, data: d }).catch((e) => toast(e.message))) }, t("models.predict")),
       h("button", { type: "button", onclick: act(async () => { const r = await api("POST", "/api/command", { command: "standalone", values: { packages: [pkg] } }); location.hash = "#/jobs?id=" + encodeURIComponent(r.job_id); }) }, t("models.standalone")),
       h("button", { type: "button", onclick: act(async () => { const z = await tool("dlnet_archive", { path: pkg }); location.href = fileUrl(z.path || z.zip, true); }) }, t("common.zip")),
       h("button", { type: "button", onclick: act(() => api("POST", "/api/reveal", { path: pkg })) }, t("common.reveal"))),
     h("div", { class: "grid3 sunken" },
-      kv(t("run.col.params"), count(info.params ?? m.params)), kv(t("models.flops"), count(info.flops ?? m.flops)),
-      kv(t("runs.col.val"), fmt(m.val_mean ?? m.val)), kv(t("runs.col.test"), fmt((m.test || {}).score ?? m.test_score)),
+      kv(t("run.col.params"), count(row.params)), kv(t("models.flops"), count(row.flops)),
+      kv(t("runs.col.val"), row.val === null || row.val === undefined ? "—" : fmt(row.val) + (row.val_std ? " ± " + fmt(row.val_std) : "")),
+      kv(t("runs.col.test"), fmt(row.test)),
       kv(t("models.weights"), has("model.pt") ? t("models.trained") : t("models.not_trained"))),
     h("section", { class: "split" },
       h("div", { class: "grow" }, h("h2", {}, t("models.diagram")), has("architecture.svg") ? h("div", { class: "diagram" }, h("img", { src: fileUrl(pkg + "/architecture.svg"), alt: t("run.diagram_alt", { name }) }))
@@ -726,7 +761,9 @@ async function viewFiles(main) {
       const info = h("div", { class: "grid3 sunken" }, h("div", { class: "hint" }, t("files.detecting")));
       kids.push(info);
       actions.append(h("a", { class: "btn primary", href: "#/new?data=" + encodeURIComponent(entry.path) }, t("files.use_input")));
-      tool("dlnet_profile", { data: entry.path }).then((p) => {
+      if (e === ".csv") {
+        info.replaceChildren(h("p", { class: "hint" }, t("files.csv_hint")));
+      } else tool("dlnet_profile", { data: entry.path }).then((p) => {
         if (selected !== entry.path) return;
         const pr = p.profile || {};
         info.replaceChildren(
@@ -862,13 +899,22 @@ async function viewCommands(main, rest) {
 
 const BASIC = ["data", "gt", "out", "budget", "topk", "papers", "paper_recipe"];
 
+/* the header of a CSV: the target column is chosen from it (DLNet cannot guess which one is the label) */
+async function csvColumns(path) {
+  const r = await tool("dlnet_read_file", { path, limit: 8192 });
+  const line = (r.text || "").split(/\r?\n/)[0] || "";
+  const sep = [",", ";", "\t", "|"].map((c) => [c, line.split(c).length]).sort((a, b) => b[1] - a[1])[0][0];
+  return line.split(sep).map((c) => c.trim().replace(/^"|"$/g, "")).filter(Boolean);
+}
+const guessTarget = (cols) => cols.find((c) => /^(label|target|class|y|outcome|species)$/i.test(c)) || cols[cols.length - 1] || "";
+
 async function viewNew(main, _rest, params) {
   const r = await tool("dlnet_files", { depth: 4, limit: 1000 });
   const files = r.entries.filter((e) => e.type === "file");
   const dataFiles = files.filter((e) => e.path.startsWith("data/") && DATA_EXT.includes(ext(e.path)));
   const cards = files.filter((e) => /\.ya?ml$/i.test(e.path) && !e.path.startsWith("runs/"));
   const st = { data: params.data || (dataFiles[0] || {}).path || "", gt: "", name: "", budget: "10m", topk: 3,
-    papers: new Set(), recipe: false, plugin: null, extra: {} };
+    papers: new Set(), recipe: false, plugin: null, extra: {}, target: "", cols: [] };
   if (!dataFiles.length) {
     main.replaceChildren(head(t("new.title"), t("new.lead")), h("div", { class: "empty" }, t("new.no_data"), " ",
       h("a", { href: "#/files" }, t("new.go_files")), " ",
@@ -879,6 +925,7 @@ async function viewNew(main, _rest, params) {
   const advanced = design.options.filter((o) => !BASIC.includes(o.dest));
   const info = h("div", { class: "grid3 sunken" });
   const gtWrap = h("div", { class: "field" });
+  const targetWrap = h("div", { class: "field" });
   const cmdPre = h("pre", { class: "code" });
   const planBox = h("div");
   const budgets = h("div", { class: "row" });
@@ -893,6 +940,7 @@ async function viewNew(main, _rest, params) {
   function values() {
     const v = { data: st.data, budget: st.budget, topk: Number(st.topk) || 3, out: "runs/" + (st.name || autoName()), ...extra() };
     if (st.gt) v.gt = st.gt;
+    if (st.target && !v.target) v.target = st.target;
     if (st.papers.size) { v.papers = [...st.papers]; if (st.recipe) v.paper_recipe = true; }
     return v;
   }
@@ -907,14 +955,32 @@ async function viewNew(main, _rest, params) {
     budgets.replaceChildren(...BUDGETS.map((b) => h("button", { type: "button", class: "choice" + (b === st.budget ? " on" : ""),
       onclick: () => { st.budget = b; custom.value = ""; drawBudgets(); update(); } }, b)), custom);
   }
-  async function detect() {
+  function drawTarget() {
+    if (ext(st.data) !== ".csv" || !st.cols.length) { targetWrap.replaceChildren(); return; }
+    targetWrap.replaceChildren(h("span", {}, t("new.target")),
+      h("select", { "aria-label": t("new.target"), onchange: (e) => { st.target = e.target.value; update(); detect(true); } },
+        st.cols.map((c) => h("option", { value: c, selected: c === st.target ? "selected" : null }, c))),
+      h("p", { class: "hint" }, t("new.target_hint")));
+  }
+  async function detect(keepTarget) {
     info.replaceChildren(h("div", { class: "hint" }, t("files.detecting")));
     gtWrap.replaceChildren();
+    if (!keepTarget) { st.target = ""; st.cols = []; targetWrap.replaceChildren(); }
     try {
-      const p = await tool("dlnet_profile", st.gt ? { data: st.data, gt: st.gt } : { data: st.data });
+      if (ext(st.data) === ".csv" && !keepTarget) {
+        st.cols = await csvColumns(st.data);
+        st.target = guessTarget(st.cols);
+        drawTarget();
+        update();
+      }
+      const args = { data: st.data };
+      if (st.gt) args.gt = st.gt;
+      if (st.target) args.target = st.target;
+      const p = await tool("dlnet_profile", args);
       const pr = p.profile || {};
       st.plugin = p.plugin;
       info.replaceChildren(kv(t("files.kind"), t("kind." + (p.plugin || "unknown"))),
+        kv(t("files.task"), pr.task || "—"),
         kv(t("files.shape"), pr.shape ? pr.shape.join(" × ") : (pr.n_features ? t("files.features", { n: pr.n_features }) : "—")),
         kv(t("files.classes"), pr.n_classes || "—"));
     } catch (e) {
@@ -936,6 +1002,7 @@ async function viewNew(main, _rest, params) {
     const v = values();
     const a = { data: v.data, budget: v.budget, topk: v.topk };
     if (v.gt) a.gt = v.gt;
+    if (v.target) a.target = v.target;
     if (v.papers) { a.papers = v.papers; if (v.paper_recipe) a.paper_recipe = true; }
     return a;
   }
@@ -981,7 +1048,7 @@ async function viewNew(main, _rest, params) {
         h("select", { style: "flex:1", "aria-label": t("new.input"), onchange: (e) => { st.data = e.target.value; st.gt = ""; nameInput.placeholder = autoName(); update(); detect(); } },
           dataFiles.map((f) => h("option", { value: f.path, selected: f.path === st.data ? "selected" : null }, f.path + "  (" + bytes(f.bytes) + ")"))),
         h("button", { type: "button", onclick: () => importFromComputer((p) => { location.hash = "#/new?data=" + encodeURIComponent(p); route(); }) }, t("files.import"))),
-      info, gtWrap),
+      info, targetWrap, gtWrap),
     h("div", { class: "card", style: "margin-top:16px" }, h("h2", {}, t("new.output")),
       h("div", { class: "row" }, h("span", { class: "mono muted" }, "runs/"), nameInput),
       h("p", { class: "hint" }, t("new.output_hint")),

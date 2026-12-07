@@ -368,5 +368,12 @@
  "ws.opened": "Đã mở {path}",
  "ws.recent": "Gần đây",
  "ws.title": "Workspace",
- "ws.up": "thư mục cha"
+ "ws.up": "thư mục cha",
+ "new.target": "Cột mục tiêu",
+ "new.target_hint": "Cột cần dự đoán; các cột còn lại là đầu vào.",
+ "files.csv_hint": "Bảng (CSV): chọn cột cần dự đoán ở Chạy mới, DLNet sẽ đọc dữ liệu từ đó.",
+ "models.epochs": "Số epoch (để trống: theo công thức)",
+ "models.seed": "Hạt giống",
+ "models.device": "Thiết bị",
+ "models.train_start": "Bắt đầu huấn luyện"
 }

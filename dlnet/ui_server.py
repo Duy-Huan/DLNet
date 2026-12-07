@@ -824,7 +824,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(
                 502, {"ok": False, "error": f"the MCP server did not answer: {e.reason}"}
             )
-        except (service.ServiceError, ValueError, OSError) as e:
+        except (service.ServiceError, ValueError, OSError, SystemExit) as e:
+            # library code reports bad input the way the CLI does, with SystemExit(message): an
+            # uncaught one would end the request thread and drop the connection without a reply
             return self._send(400, {"ok": False, "error": str(e)})
         return self._send(404, {"error": f"no endpoint {method} {path}"})
 

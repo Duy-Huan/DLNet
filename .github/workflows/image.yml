@@ -1,0 +1,60 @@
+name: Container image
+
+# Build anh container chinh thuc cho linux/amd64 va linux/arm64 (Apple Silicon, Windows tren ARM) bang
+# Podman va day len GitHub Container Registry: ghcr.io/duy-huan/dlnet:<phien ban> va :latest.
+# Goi tu release.yml sau khi tag da tao; co the chay tay (workflow_dispatch) cho mot phien ban da co tag
+# (vd. khi lan phat hanh dau tien that bai o buoc nay). Gia tri cuoi cung do CI job `container` (ci.yml)
+# da thu: build Containerfile nay va dung that bang Podman.
+# Lan dau: vao trang package cua ghcr.io/duy-huan/dlnet va dat Visibility = Public de ai cung pull duoc.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Phien ban (khong co chu v), vd 2.2.0; tag v<phien ban> phai da ton tai"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Phien ban (khong co chu v), vd 2.2.0; tag v<phien ban> phai da ton tai"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: image (ghcr.io)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      V: ${{ inputs.version }}
+      IMAGE: ghcr.io/duy-huan/dlnet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+      - name: Podman va qemu (build cho arm64 tren runner amd64)
+        run: |
+          sudo apt-get update
+          # ten goi doi theo ban Ubuntu: qemu-user-binfmt (moi) hoac qemu-user-static (cu)
+          sudo apt-get install -y podman qemu-user-binfmt || sudo apt-get install -y podman qemu-user-static
+          podman --version
+      - name: Build da kien truc
+        run: |
+          podman build --platform linux/amd64,linux/arm64 --manifest "localhost/dlnet:${V}" -f Containerfile .
+      - name: Day len ghcr.io (phien ban va latest)
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
+          podman manifest push --all "localhost/dlnet:${V}" "docker://${IMAGE}:${V}"
+          podman manifest push --all "localhost/dlnet:${V}" "docker://${IMAGE}:latest"
